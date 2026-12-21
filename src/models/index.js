@@ -568,6 +568,7 @@ stockMovementSchema.index({ tenant_id: 1, product_id: 1, createdAt: -1 });
 stockMovementSchema.index({ tenant_id: 1, type: 1, createdAt: -1 });
 stockMovementSchema.index({ tenant_id: 1, shift_id: 1 });
 stockMovementSchema.index({ tenant_id: 1, source: 1, createdAt: -1 });
+stockMovementSchema.index({ tenant_id: 1, createdAt: -1 });
 
 // CUSTOMER
 const customerSchema = new Schema({
@@ -582,6 +583,7 @@ const customerSchema = new Schema({
   notes:      String,
   created_by: { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
+customerSchema.index({ tenant_id: 1, createdAt: -1 });
 
 // LEAD
 const leadSchema = new Schema({
@@ -595,6 +597,7 @@ const leadSchema = new Schema({
   next_followup: Date,
   notes:         String,
 }, { timestamps: true });
+leadSchema.index({ tenant_id: 1, stage: 1 });
 
 // CONTACT HISTORY
 const contactHistorySchema = new Schema({
@@ -723,6 +726,13 @@ const orderSchema = new Schema({
 }, { timestamps: true });
 orderSchema.index({ tenant_id: 1, order_number: 1 }, { unique: true });
 orderSchema.index({ track_token: 1 }, UNIQUE_WHEN_SET('track_token'));
+// Lists, the dashboard, reports and the analysis all read orders newest first
+// within a window, often narrowed to a branch or to what has been paid.
+// _id settles ties so a page never repeats or skips an order.
+orderSchema.index({ tenant_id: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ tenant_id: 1, branch_id: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ tenant_id: 1, payment_status: 1, createdAt: -1 });
+orderSchema.index({ tenant_id: 1, source: 1, createdAt: -1 });
 
 // SUPPLIER
 const supplierSchema = new Schema({
@@ -766,6 +776,9 @@ const purchaseOrderSchema = new Schema({
   approved_at:    Date,
 }, { timestamps: true });
 purchaseOrderSchema.index({ tenant_id: 1, po_number: 1 }, { unique: true });
+purchaseOrderSchema.index({ tenant_id: 1, createdAt: -1 });
+purchaseOrderSchema.index({ tenant_id: 1, status: 1 });
+purchaseOrderSchema.index({ tenant_id: 1, project_id: 1 });
 
 // ACCOUNT
 const accountSchema = new Schema({
@@ -833,6 +846,9 @@ const expenseSchema = new Schema({
   method:            { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'] },
   approved_by:       { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
+expenseSchema.index({ tenant_id: 1, expense_date: -1 });
+expenseSchema.index({ tenant_id: 1, branch_id: 1, expense_date: -1 });
+expenseSchema.index({ tenant_id: 1, project_id: 1 });
 
 // EXPENSE REQUEST — an expense a manager recorded, waiting for the owner or
 // accountant. It only becomes an Expense (and so reaches reports, the
@@ -938,6 +954,9 @@ const employeeSchema = new Schema({
   }],
 }, { timestamps: true });
 employeeSchema.index({ tenant_id: 1, employee_code: 1 }, { unique: true });
+// "Which employee is the person signed in?" is asked on many pages.
+employeeSchema.index({ tenant_id: 1, user_id: 1 });
+employeeSchema.index({ tenant_id: 1, status: 1 });
 
 // EMPLOYEE LOAN / SALARY ADVANCE
 const employeeLoanSchema = new Schema({
@@ -1011,6 +1030,7 @@ const leaveRequestSchema = new Schema({
   status:      { type: String, enum: ['pending','approved','rejected'], default: 'pending' },
   reviewed_by: { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
+leaveRequestSchema.index({ tenant_id: 1, status: 1, start_date: 1 });
 
 // PERFORMANCE APPRAISAL — simple periodic rating + comments
 // Fixed set of standard rating competencies — not tenant-configurable.
@@ -1098,6 +1118,7 @@ const payrollRunSchema = new Schema({
   batch_id:     { type: Schema.Types.ObjectId, ref: 'PayrollBatch' },
 }, { timestamps: true });
 payrollRunSchema.index({ tenant_id: 1, employee_id: 1, month: 1, year: 1 }, { unique: true });
+payrollRunSchema.index({ tenant_id: 1, status: 1, year: -1, month: -1 });
 
 // PAYROLL BATCH — one pay run for a period grouping all employees' payslips
 const payrollBatchSchema = new Schema({
@@ -1466,6 +1487,10 @@ const invoiceSchema = new Schema({
   created_by:     { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 invoiceSchema.index({ tenant_id: 1, invoice_number: 1 }, { unique: true });
+invoiceSchema.index({ tenant_id: 1, status: 1, issue_date: -1 });
+invoiceSchema.index({ tenant_id: 1, project_id: 1 });
+// The overdue reminder looks across every business at once.
+invoiceSchema.index({ status: 1, due_date: 1 });
 
 // CREDIT NOTE
 const creditNoteSchema = new Schema({
@@ -1533,6 +1558,7 @@ const vendorBillSchema = new Schema({
   created_by:       { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 vendorBillSchema.index({ tenant_id: 1, bill_number: 1 }, { unique: true });
+vendorBillSchema.index({ tenant_id: 1, status: 1, issue_date: -1 });
 
 const bankReconLineSchema = new Schema({
   line_id:       String,
@@ -2029,6 +2055,8 @@ const todoSchema = new Schema({
 }, { timestamps: true });
 todoSchema.index({ tenant_id: 1, owner_id: 1, status: 1, due_date: 1 });
 todoSchema.index({ tenant_id: 1, viewers: 1, status: 1 });
+// The overdue reminder looks across every business at once.
+todoSchema.index({ status: 1, due_date: 1 });
 
 // A periodic status report written by the project lead (or a manager).
 const projectReportSchema = new Schema({
@@ -2413,6 +2441,8 @@ const contractSchema = new Schema({
 }, { timestamps: true });
 contractSchema.index({ tenant_id: 1, contract_number: 1 }, { unique: true });
 contractSchema.index({ tenant_id: 1, status: 1 });
+// The renewal reminder looks across every business at once.
+contractSchema.index({ status: 1, end_date: 1 });
 
 // toJSON aliases for all schemas
 const allSchemas = [

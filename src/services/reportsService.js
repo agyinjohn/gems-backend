@@ -122,14 +122,16 @@ async function getGlSummary(tenantId, from, to) {
     JournalEntry.aggregate([
       { $match: match },
       { $unwind: '$lines' },
-      { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+      // Total per account first, then look up the few accounts.
+      { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+      { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
       { $unwind: '$acc' },
       { $match: { 'acc.type': { $in: ['revenue', 'expense'] }, 'acc.is_group': { $ne: true } } },
       {
         $group: {
           _id: { type: '$acc.type', code: '$acc.code', name: '$acc.name' },
-          debit: { $sum: '$lines.debit' },
-          credit: { $sum: '$lines.credit' },
+          debit: { $sum: '$debit' },
+          credit: { $sum: '$credit' },
         },
       },
     ]),
@@ -298,7 +300,7 @@ async function getSalesReport(tenantId, query) {
           revenue: { $sum: '$items.total' },
         },
       },
-      { $sort: { revenue: -1 } },
+      { $sort: { revenue: -1, _id: 1 } },
       { $limit: 10 },
     ]),
     Order.aggregate([
@@ -318,12 +320,15 @@ async function getSalesReport(tenantId, query) {
     ]),
     branchId ? Promise.resolve([]) : Order.aggregate([
       { $match: { tenant_id: tenantId, payment_status: 'paid', ...orderDateMatch(from, to) } },
-      { $lookup: { from: 'branches', localField: 'branch_id', foreignField: '_id', as: 'branch' } },
+      // Total per branch first, then look up the few branches; one lookup per
+      // order took over a second on a busy shop.
+      { $group: { _id: '$branch_id', revenue: { $sum: '$total' }, orders: { $sum: 1 } } },
+      { $lookup: { from: 'branches', localField: '_id', foreignField: '_id', as: 'branch' } },
       {
         $group: {
           _id: { $ifNull: [{ $arrayElemAt: ['$branch.name', 0] }, 'Unassigned'] },
-          revenue: { $sum: '$total' },
-          orders: { $sum: 1 },
+          revenue: { $sum: '$revenue' },
+          orders: { $sum: '$orders' },
         },
       },
       { $sort: { revenue: -1 } },
@@ -416,12 +421,14 @@ async function getInventoryReport(tenantId, query) {
       .select('name sku stock_qty low_stock_threshold cost_price price'),
     Product.aggregate([
       { $match: productMatch },
-      { $lookup: { from: 'categories', localField: 'category_id', foreignField: '_id', as: 'cat' } },
+      // Per category first, then one lookup per category rather than per product.
+      { $group: { _id: '$category_id', value: { $sum: { $multiply: ['$cost_price', '$stock_qty'] } }, count: { $sum: 1 } } },
+      { $lookup: { from: 'categories', localField: '_id', foreignField: '_id', as: 'cat' } },
       {
         $group: {
           _id: { $ifNull: [{ $arrayElemAt: ['$cat.name', 0] }, 'Uncategorized'] },
-          value: { $sum: { $multiply: ['$cost_price', '$stock_qty'] } },
-          count: { $sum: 1 },
+          value: { $sum: '$value' },
+          count: { $sum: '$count' },
         },
       },
       { $sort: { value: -1 } },
@@ -455,7 +462,7 @@ async function getInventoryReport(tenantId, query) {
     StockMovement.aggregate([
       { $match: movementMatch },
       { $group: { _id: '$product_id', moves: { $sum: 1 }, qty: { $sum: { $abs: '$quantity' } } } },
-      { $sort: { qty: -1 } },
+      { $sort: { qty: -1, _id: 1 } },
       { $limit: 8 },
       { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'product' } },
       { $unwind: '$product' },
@@ -570,14 +577,16 @@ async function getProcurementReport(tenantId, query) {
     PurchaseOrder.aggregate([{ $match: match }, { $group: { _id: null, total: { $sum: '$total_cost' } } }]),
     PurchaseOrder.aggregate([
       { $match: match },
-      { $lookup: { from: 'suppliers', localField: 'supplier_id', foreignField: '_id', as: 'sup' } },
+      // Per supplier first, then one lookup per supplier rather than per order.
+      { $group: { _id: '$supplier_id', total: { $sum: '$total_cost' } } },
+      { $lookup: { from: 'suppliers', localField: '_id', foreignField: '_id', as: 'sup' } },
       {
         $group: {
           _id: { $ifNull: [{ $arrayElemAt: ['$sup.name', 0] }, 'Unknown'] },
-          total: { $sum: '$total_cost' },
+          total: { $sum: '$total' },
         },
       },
-      { $sort: { total: -1 } },
+      { $sort: { total: -1, _id: 1 } },
       { $limit: 10 },
     ]),
     PurchaseOrder.find(match).populate('supplier_id', 'name').sort({ createdAt: -1 }).limit(10),
@@ -640,7 +649,7 @@ async function getCrmReport(tenantId, query) {
         },
       },
       { $match: { '_id.email': { $ne: '' } } },
-      { $sort: { revenue: -1 } },
+      { $sort: { revenue: -1, _id: 1 } },
       { $limit: 10 },
     ]),
   ]);
@@ -713,7 +722,7 @@ async function getDailySales(tenantId, query) {
       { $match: todayMatch },
       { $unwind: '$items' },
       { $group: { _id: '$items.product_id', name: { $first: '$items.product_name' }, units_sold: { $sum: '$items.quantity' }, revenue: { $sum: '$items.total' } } },
-      { $sort: { revenue: -1 } },
+      { $sort: { revenue: -1, _id: 1 } },
       { $limit: 8 },
     ]),
     // Recent orders (all statuses, newest first)

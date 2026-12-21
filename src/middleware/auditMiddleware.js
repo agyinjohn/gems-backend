@@ -121,7 +121,7 @@ const descriptions = {
   CREATE_LEAD:          (req) => `${req.user?.name} created lead "${req.body?.title}"`,
   UPDATE_LEAD:          (req) => `${req.user?.name} updated a lead`,
   LOG_CONTACT:          (req) => `${req.user?.name} logged a ${req.body?.type || 'contact'} activity`,
-  VIEW_REPORT:          (req) => `${req.user?.name} viewed a report (${req.path.split('/').pop()})`,
+  VIEW_REPORT:          (req) => `${req.user?.name} viewed a report (${apiPath(req).split('/').pop()})`,
   VIEW_DASHBOARD:       (req) => `${req.user?.name} viewed the dashboard`,
   VIEW_ALL_TENANTS:     (req) => `${req.user?.name} viewed all tenants`,
   VIEW_TENANT:          (req) => `${req.user?.name} viewed a tenant`,
@@ -130,11 +130,21 @@ const descriptions = {
   UPDATE_TENANT:        (req) => `${req.user?.name} updated tenant settings`,
 };
 
+/**
+ * The path under /api, wherever this runs. Inside a router mounted on a path
+ * (router.use('/accounting', ...)) req.path is relative to that mount — "/pl"
+ * rather than "/accounting/pl" — and would match none of the rules above.
+ */
+function apiPath(req) {
+  return String(req.originalUrl || req.url || '').split('?')[0].replace(/^\/api(?=\/|$)/, '') || req.path || '/';
+}
+
 const auditMiddleware = (req, res, next) => {
   if (!req.user) return next();
-  if (SKIP.some(p => p.test(req.path))) return next();
+  const path = apiPath(req);
+  if (SKIP.some(p => p.test(path))) return next();
 
-  const match = routeMap.find(r => r.method === req.method && r.pattern.test(req.path));
+  const match = routeMap.find(r => r.method === req.method && r.pattern.test(path));
   if (!match) return next();
 
   const originalJson = res.json.bind(res);
@@ -154,7 +164,7 @@ const auditMiddleware = (req, res, next) => {
       module:      match.module,
       description,
       metadata:    {
-        path:          req.path,
+        path,
         method:        req.method,
         ...(req.body?.name            && { name: req.body.name }),
         ...(req.body?.customer_name   && { customer_name: req.body.customer_name }),

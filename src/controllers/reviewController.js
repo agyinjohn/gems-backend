@@ -2,6 +2,7 @@ const { Order, Product, Review, Tenant } = require('../models');
 const reviews = require('../services/reviewService');
 const variants = require('../services/variantService');
 const audit = require('../utils/audit');
+const { searchPattern } = require('../utils/searchPattern');
 
 /**
  * Reading and writing what customers thought.
@@ -287,8 +288,8 @@ const merchantReviews = async (req, res) => {
   if (product_id) filter.product_id = product_id;
   if (search) {
     filter.$or = [
-      { customer_name: new RegExp(search, 'i') },
-      { body: new RegExp(search, 'i') },
+      { customer_name: searchPattern(search) },
+      { body: searchPattern(search) },
     ];
   }
 

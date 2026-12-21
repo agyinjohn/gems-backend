@@ -78,6 +78,7 @@ const storeCustomer = require('../controllers/storeCustomerController');
 const { validateCoupon } = require('../services/couponService');
 const { completePosSale, getOpenShift, requireOpenShift, recordShiftRefund } = require('../services/posService');
 const accountingRouter = require('./accounting');
+const { searchPattern } = require('../utils/searchPattern');
 const reportsRouter = require('./reports');
 const payrollRates = require('../config/payrollRates');
 const {
@@ -315,7 +316,7 @@ router.get('/audit-logs', authenticate, async (req, res) => {
   if (req.user.role !== 'platform_admin') filter.tenant_id = req.tenant_id;
 
   if (mod)       filter.module    = mod;
-  if (action)    filter.action    = new RegExp(action, 'i');
+  if (action)    filter.action    = searchPattern(action);
   if (user_id)   filter.user_id   = user_id;
   if (branch_id) filter.branch_id = branch_id;
   if (from || to) {
@@ -742,7 +743,7 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
 router.get('/pos/products', authenticate, requireTenant, requireFeature('pos'), async (req, res) => {
   const { search, category } = req.query;
   const filter = { tenant_id: req.tenant_id, ...(req.branchFilter || {}), is_active: true };
-  if (search) filter.$or = [{ name: new RegExp(search, 'i') }, { sku: new RegExp(search, 'i') }];
+  if (search) filter.$or = [{ name: searchPattern(search) }, { sku: searchPattern(search) }];
   if (category) {
     const { Category } = require('../models');
     const cat = await Category.findOne({ tenant_id: req.tenant_id, name: category });
@@ -1988,7 +1989,18 @@ router.post('/todos/:id/comments', authenticate, requireTenant, todos.comment);
 
 // CRM - CUSTOMERS
 router.get('/customers', authenticate, requireTenant, requireModule('crm'), async (req, res) => {
-  const data = await Customer.find({ tenant_id: req.tenant_id, ...(req.branchFilter || {}) }).sort({ createdAt: -1 });
+  // The header search sent ?search= and got every customer back, then kept
+  // three. Search and a limit are now honoured; without them, as before.
+  const filter = { tenant_id: req.tenant_id, ...(req.branchFilter || {}) };
+  const { search } = req.query;
+  if (search && String(search).trim()) {
+    const re = searchPattern(search);
+    filter.$or = [{ name: re }, { email: re }, { phone: re }, { company: re }];
+  }
+  const limit = parseInt(req.query.limit, 10);
+  let query = Customer.find(filter).sort({ createdAt: -1 });
+  if (limit > 0) query = query.limit(Math.min(limit, 500));
+  const data = await query;
   res.json({ success: true, data });
 });
 router.post('/customers', authenticate, requireTenant, requireModule('crm'), authorize('business_owner', 'sales_staff'), async (req, res) => {

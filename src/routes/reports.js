@@ -7,7 +7,9 @@ const { Branch } = require('../models');
 const { analyseBusiness } = require('../services/insightsService');
 const { holdsAny } = require('../config/customRolePolicy');
 
-router.use(authenticate, requireTenant, requireFeature('reports'));
+// Mounted at the root: scoped to its own paths so it does not sign in (and
+// audit-log) every later request a second time.
+router.use(['/reports', '/insights'], authenticate, requireTenant, requireFeature('reports'));
 
 /**
  * Who may read which report. These follow the pages that show them: the

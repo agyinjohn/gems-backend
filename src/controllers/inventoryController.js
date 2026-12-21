@@ -4,6 +4,7 @@ const audit = require('../utils/audit');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const variants = require('../services/variantService');
 const { adjustBranchStock, setBranchStock } = require('../utils/branchStock');
+const { searchPattern } = require('../utils/searchPattern');
 
 const getCategories = async (req, res) => {
   let tenantId = req.tenant_id;
@@ -92,15 +93,20 @@ const getProducts = async (req, res) => {
   // visible. The branch_stock array on each product carries the per-branch
   // quantity; the frontend uses that to show the right number.
   const filter = { tenant_id: req.tenant_id };
-  if (search) filter.$or = [{ name: new RegExp(search, 'i') }, { sku: new RegExp(search, 'i') }];
+  if (search) filter.$or = [{ name: searchPattern(search) }, { sku: searchPattern(search) }];
   if (category_id) filter.category_id = category_id;
   if (is_active !== undefined) filter.is_active = is_active === 'true';
   if (item_type) filter.item_type = item_type;
-  const products = await Product.find(filter)
+  // Pickers and the header search want a handful; the catalogue page wants
+  // them all, and asks without a limit.
+  const limit = parseInt(req.query.limit, 10);
+  let query = Product.find(filter)
     .populate('category_id', 'name')
     .populate('bundle_items.product_id', 'name')
     .populate('branch_stock.branch_id', 'name')
     .sort({ createdAt: -1 });
+  if (limit > 0) query = query.limit(Math.min(limit, 500));
+  const products = await query;
 
   const activeBranchId = req.branchFilter?.branch_id
     ? String(req.branchFilter.branch_id)
