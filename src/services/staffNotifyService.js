@@ -78,6 +78,10 @@ const EVENTS = {
   // Money
   invoice_overdue:          { category: 'finance', roles: ['business_owner', 'accountant'], pages: ['/accounting/invoices', '/accounting/ar'],
     label: 'Invoices overdue', hint: 'Customer invoices passed their due date unpaid. Checked once a day.', email: true },
+  sender_name_requested:    { category: 'finance', direct: true, personal: true, platformAdmin: true,
+    label: 'Sender name to approve', hint: 'A business asked to send texts under its own name.', email: true },
+  sender_name_decided:      { category: 'finance', roles: ['business_owner'],
+    label: 'Sender name decided', hint: 'GEMS approved or declined the name your texts go out under.', email: true },
   sms_credits_low:          { category: 'finance', roles: ['business_owner'],
     label: 'SMS credits running low', hint: 'Your text message balance fell below your alert level.', email: true },
   // Your account

@@ -45,6 +45,7 @@ const getBalance = async (req, res) => {
       enabled: tenant?.sms_settings?.enabled !== false,
       sender_id: tenant?.sms_settings?.sender_id || '',
       sender_id_status: tenant?.sms_settings?.sender_id_status || 'none',
+      ...(await senderView(tenant)),
       messages_sent: sent,
       messages_blocked: blocked,
       bundles: await getBundles(),
@@ -52,20 +53,50 @@ const getBalance = async (req, res) => {
   });
 };
 
+/**
+ * Which name texts go out under, as the business sees it: what it chose, and
+ * what is actually used right now (its own name only once approved).
+ */
+async function senderView(tenant) {
+  const gthink = require('../services/gthinkService');
+  const viaGthink = await gthink.configured();
+  const settings = viaGthink ? null : await PlatformSettings.findOne().select('sms_sender_id').lean();
+  const platformName = viaGthink ? 'Gthink' : (settings?.sms_sender_id || 'GEMS');
+  const own = sms.ownSenderOf(tenant);
+  return {
+    sender_choice: tenant?.sms_settings?.sender_choice || 'own',
+    gateway: viaGthink ? 'gthink' : 'mnotify',
+    platform_sender: platformName,
+    sending_as: own || platformName,
+    using_fallback: (tenant?.sms_settings?.sender_choice || 'own') === 'own' && !!tenant?.sms_settings?.sender_id && !own,
+  };
+}
+
 const updateSettings = async (req, res) => {
-  const { sender_id, enabled, low_balance_at } = req.body;
+  const { sender_id, sender_choice, enabled, low_balance_at } = req.body;
   const update = {};
+  let requested = null;
+  if (sender_choice !== undefined) {
+    if (!['own', 'platform'].includes(sender_choice)) {
+      return res.status(400).json({ success: false, message: "sender_choice must be 'own' or 'platform'." });
+    }
+    update['sms_settings.sender_choice'] = sender_choice;
+  }
   if (sender_id !== undefined) {
     const id = String(sender_id).trim();
     if (id.length > 11) {
       return res.status(400).json({ success: false, message: 'Sender ID cannot be longer than 11 characters.' });
     }
-    update['sms_settings.sender_id'] = id;
-    // Changing the sender ID resets approval — the new name needs its own approval.
-    if (id) {
-      update['sms_settings.sender_id_status'] = 'pending';
-    } else {
-      update['sms_settings.sender_id_status'] = 'none';
+    // Networks only accept letters, numbers and spaces, starting with a letter.
+    if (id && !/^[A-Za-z][A-Za-z0-9 ]{2,10}$/.test(id)) {
+      return res.status(400).json({ success: false, message: 'Use 3 to 11 letters, numbers or spaces, starting with a letter.' });
+    }
+    const current = await Tenant.findById(req.tenant_id).select('sms_settings.sender_id').lean();
+    // Saving the same name again keeps its approval; a new name needs its own.
+    if (id !== (current?.sms_settings?.sender_id || '')) {
+      update['sms_settings.sender_id'] = id;
+      update['sms_settings.sender_id_status'] = id ? 'pending' : 'none';
+      if (id) requested = id;
     }
   }
   if (enabled !== undefined) update['sms_settings.enabled'] = !!enabled;
@@ -79,8 +110,20 @@ const updateSettings = async (req, res) => {
   if (!Object.keys(update).length) {
     return res.status(400).json({ success: false, message: 'Nothing to update.' });
   }
-  await Tenant.findByIdAndUpdate(req.tenant_id, { $set: update });
-  res.json({ success: true });
+  const tenant = await Tenant.findByIdAndUpdate(req.tenant_id, { $set: update }, { new: true }).select('sms_settings business_name').lean();
+  res.json({ success: true, data: { sender_id: tenant?.sms_settings?.sender_id || '', sender_id_status: tenant?.sms_settings?.sender_id_status || 'none', ...(await senderView(tenant)) } });
+
+  if (requested) {
+    // Platform admins decide on sender names; let them know one is waiting.
+    const { User } = require('../models');
+    const admins = await User.find({ role: 'platform_admin', is_active: true }).select('_id').lean();
+    require('../services/staffNotifyService').notifyLater('sender_name_requested', {
+      users: admins.map((a) => a._id),
+      title: `${tenant?.business_name || 'A business'} asked to send as "${requested}"`,
+      message: 'Approve or decline it under Platform settings > SMS & Messaging.',
+      link: '/platform/settings?tab=sms',
+    });
+  }
 };
 
 /* ── Buying credits ───────────────────────────────────────────────────────── */
@@ -355,8 +398,46 @@ const approveSenderId = async (req, res) => {
   if (!['approved', 'rejected'].includes(status)) {
     return res.status(400).json({ success: false, message: 'status must be approved or rejected.' });
   }
-  await Tenant.findByIdAndUpdate(tenantId, { 'sms_settings.sender_id_status': status });
+  const tenant = await Tenant.findOneAndUpdate(
+    { _id: tenantId, 'sms_settings.sender_id': { $nin: [null, ''] } },
+    { 'sms_settings.sender_id_status': status },
+    { new: true },
+  ).select('sms_settings business_name').lean();
+  if (!tenant) return res.status(404).json({ success: false, message: 'That business has no sender name to decide on.' });
   res.json({ success: true, message: `Sender ID ${status}.` });
+
+  const name = tenant.sms_settings.sender_id;
+  require('../services/staffNotifyService').notifyLater('sender_name_decided', {
+    tenantId,
+    title: status === 'approved' ? `Your sender name "${name}" was approved` : `Your sender name "${name}" was not approved`,
+    message: status === 'approved'
+      ? (tenant.sms_settings.sender_choice === 'platform'
+        ? 'Choose "Your sender name" on the Messaging page to start sending under it.'
+        : 'Your texts now go out under this name.')
+      : 'Your texts keep going out under the GEMS sender name. You can request a different name on the Messaging page.',
+    link: '/sms',
+  });
+};
+
+/** Platform admin: businesses that have asked for a sender name, waiting ones first. */
+const listSenderIds = async (req, res) => {
+  const rows = await Tenant.find({ 'sms_settings.sender_id': { $nin: [null, ''] } })
+    .select('business_name slug sms_settings.sender_id sms_settings.sender_id_status sms_settings.sender_choice updatedAt')
+    .sort({ updatedAt: -1 })
+    .limit(200)
+    .lean();
+  const order = { pending: 0, rejected: 1, approved: 2, none: 3 };
+  const data = rows
+    .map((t) => ({
+      tenant_id: t._id,
+      business_name: t.business_name,
+      slug: t.slug,
+      sender_id: t.sms_settings.sender_id,
+      status: t.sms_settings.sender_id_status || 'none',
+      choice: t.sms_settings.sender_choice || 'own',
+    }))
+    .sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+  res.json({ success: true, data });
 };
 
 module.exports = {
@@ -374,4 +455,5 @@ module.exports = {
   sendCampaign,
   deliveryWebhook,
   approveSenderId,
+  listSenderIds,
 };

@@ -150,6 +150,10 @@ const tenantSchema = new Schema({
     // 'approved' = cleared to send, 'rejected' = mNotify declined it.
     // Sends are blocked unless approved or sender_id is empty (uses platform default).
     sender_id_status: { type: String, enum: ['none','pending','approved','rejected'], default: 'none' },
+    // Which name texts go out under: 'own' (sender_id, once approved) or
+    // 'platform' (the gateway's — Gthink's, or the platform default). Anything
+    // that cannot go under the business's own name falls back to the platform's.
+    sender_choice:    { type: String, enum: ['own', 'platform'], default: 'own' },
     // Per-event switches live on the templates themselves; this is the master.
     enabled:          { type: Boolean, default: true },
     low_balance_at:   { type: Number, default: 20 },
@@ -1658,6 +1662,7 @@ const smsMessageSchema = new Schema({
   credits_used:  { type: Number, default: 0 },
   status:        { type: String, enum: ['sent', 'failed', 'insufficient_credits', 'disabled'], required: true },
   error:         String,
+  sender:        String,                                       // the name it went out under
   provider:      String,
   provider_ref:  String,
   // Updated by the mNotify delivery webhook. 'pending' = accepted but not yet

@@ -91,7 +91,13 @@ async function call(path, payload) {
 /** Gthink wants the number without the plus: 233241234567. */
 const toGthinkPhone = (e164) => String(e164 || '').replace(/[^\d]/g, '');
 
-const sendSms = ({ to, message }) => call('/sms/send', { to: toGthinkPhone(to), message });
+// The documented API has no sender field yet; this is the name Gthink reads a
+// business's own sender name from. Override with GTHINK_SENDER_FIELD if Gthink
+// names it differently. Without a sender, Gthink uses its own name.
+const SENDER_FIELD = () => process.env.GTHINK_SENDER_FIELD || 'sender_id';
+
+const sendSms = ({ to, message, sender }) =>
+  call('/sms/send', { to: toGthinkPhone(to), message, ...(sender && { [SENDER_FIELD()]: sender }) });
 
 const sendEmail = ({ to, subject, html, text }) =>
   call('/email/send', { to, subject, body: html || text || '', html: !!html });

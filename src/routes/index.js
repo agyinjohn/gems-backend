@@ -1086,6 +1086,7 @@ router.post('/sms/campaign',            authenticate, requireTenant, businessOwn
 router.post('/webhooks/mnotify',        sms.deliveryWebhook);
 // Platform admin: approve/reject a tenant's custom sender ID.
 router.patch('/platform/tenants/:tenantId/sms/sender-id', authenticate, platformAdminOnly, sms.approveSenderId);
+router.get('/platform/sms/sender-ids', authenticate, platformAdminOnly, sms.listSenderIds);
 
 // EMAIL — the tenant's own mailbox, their own wording. Nothing is charged for
 // it, so unlike SMS there is nothing to buy and no balance to guard.
