@@ -77,6 +77,13 @@ router.get('/documents/:id/download', signedIn, docs.downloadDocument);
 router.post('/documents/:id/acknowledge', signedIn, docs.acknowledge);
 router.get('/documents/:id/acknowledgements', signedIn, docs.acknowledgements);
 
+// ── Imports ──────────────────────────────────────────────────────────────────
+const imports = require('../controllers/importController');
+router.get('/imports', signedIn, imports.kinds);
+router.get('/imports/history', signedIn, imports.history);
+router.post('/imports/:kind/check', signedIn, limits.importRows, imports.checkRows);
+router.post('/imports/:kind/run', signedIn, limits.importRows, imports.runRows);
+
 // ── Quotes and proforma invoices ─────────────────────────────────────────────
 const quotes = require('../controllers/quoteController');
 const { requireFeature } = require('../middleware/featureFlags');

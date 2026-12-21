@@ -232,6 +232,28 @@ const receivableSettingsSchema = new Schema({
 }, { timestamps: true });
 withJson(receivableSettingsSchema);
 
+// ── Imports ──────────────────────────────────────────────────────────────────
+const importLogSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  kind:        { type: String, required: true },
+  file_name:   { type: String, default: '' },
+  status:      { type: String, enum: ['running', 'done', 'failed'], default: 'running' },
+  rows:        { type: Number, default: 0 },
+  created:     { type: Number, default: 0 },
+  updated:     { type: Number, default: 0 },
+  skipped:     { type: Number, default: 0 },
+  failed:      { type: Number, default: 0 },
+  as_of:       { type: Date, default: null },
+  message:     { type: String, default: '' },
+  by:          { type: Schema.Types.ObjectId, ref: 'User' },
+  by_name:     { type: String, default: '' },
+  finished_at: { type: Date, default: null },
+}, { timestamps: true });
+// One import at a time per business: a second click cannot run the same file twice.
+importLogSchema.index({ tenant_id: 1 }, { unique: true, partialFilterExpression: { status: 'running' }, name: 'one_running_import' });
+importLogSchema.index({ tenant_id: 1, createdAt: -1 });
+withJson(importLogSchema);
+
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
@@ -241,5 +263,6 @@ module.exports = {
   Quote:             mongoose.model('Quote', quoteSchema),
   RecurringInvoice:  mongoose.model('RecurringInvoice', recurringInvoiceSchema),
   ReceivableSettings: mongoose.model('ReceivableSettings', receivableSettingsSchema),
+  ImportLog:         mongoose.model('ImportLog', importLogSchema),
   withJson,
 };

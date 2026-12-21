@@ -745,6 +745,142 @@ async function main() {
   r = await api('POST', `/recurring-invoices/${rentId}/status`, owner.token, { status: 'ended' });
   ok('ended', r.data.status === 'ended');
   ok('the list shows both', (await api('GET', '/recurring-invoices', accountant.token)).data.length === 2);
+
+  // ── Imports ────────────────────────────────────────────────────────────────
+  console.log('\n# Imports');
+  r = await api('GET', '/imports', owner.token);
+  ok('the owner can import everything', r.data.kinds.map((k) => k.key).join() === 'products,customers,suppliers,employees,customer_balances,supplier_balances,account_balances', r.data.kinds.map((k) => k.key).join());
+  ok('HR imports employees only', (await api('GET', '/imports', hr.token)).data.kinds.map((k) => k.key).join() === 'employees');
+  ok('an accountant imports contacts and balances', (await api('GET', '/imports', accountant.token)).data.kinds.map((k) => k.key).join() === 'customers,suppliers,customer_balances,supplier_balances,account_balances');
+  ok('sales staff import nothing', (await api('GET', '/imports', clerk.token)).data.kinds.length === 0);
+  ok('and cannot sneak one in', (await api('POST', '/imports/products/check', clerk.token, { rows: [{ name: 'x', price: '1' }] })).status === 403);
+  ok('an empty file is refused', (await api('POST', '/imports/products/check', owner.token, { rows: [] })).status === 400);
+
+  // Products
+  await M.Product.create({ tenant_id: T, name: 'Paint 4L', sku: 'PNT-4', price: 120, cost_price: 90, slug: 'paint-4l' });
+  const productRows = [
+    { name: 'Cement 50kg', sku: 'CEM-50', category: 'Building', price: 'GHS 95.00', cost_price: '80', quantity: '1,200', unit: 'bag' },
+    { name: 'Iron rod 12mm', sku: 'ROD-12', category: 'building', price: '150', quantity: '40' },
+    { name: 'No price here', sku: 'NP-1' },
+    { name: 'Copy of cement', sku: 'cem-50', price: '1' },
+    { name: 'Paint 4L (white)', sku: 'PNT-4', price: '130', quantity: '5' },
+    { name: 'Delivery', item_type: 'Service', price: '50', quantity: '9' },
+    {},
+  ];
+  r = await api('POST', '/imports/products/check', owner.token, { rows: productRows });
+  const pr = r.data?.results || [];
+  ok('check: new, update, problems and empty rows told apart', r.success && pr.map((x) => x.status).join() === 'new,new,error,error,update,new,skip', JSON.stringify(pr.map((x) => [x.status, x.messages])));
+  ok('rows are numbered as in the spreadsheet', pr[0].row === 2 && pr[6].row === 8);
+  ok('it says why: no price, same SKU twice', /selling price/.test(pr[2].messages[0]) && /row 2/.test(pr[3].messages[0]));
+  ok('a new category is mentioned once, whatever its case', pr[0].messages.some((m) => /New category "Building"/.test(m)) && !pr[1].messages.some((m) => /New category/.test(m)));
+  ok('an update shows what changes, and that stock is left alone', pr[4].messages.some((m) => /price 120 → 130/.test(m)) && pr[4].messages.some((m) => /Stock is not changed/.test(m)));
+  ok('nothing is saved by a check', (await M.Product.countDocuments({ tenant_id: T, sku: 'CEM-50' })) === 0);
+  ok('the summary', r.data.summary.new === 3 && r.data.summary.update === 1 && r.data.summary.error === 2 && r.data.summary.skip === 1, JSON.stringify(r.data.summary));
+  r = await api('POST', '/imports/products/run', owner.token, { rows: productRows, file_name: 'stock.xlsx' });
+  ok('run: the good rows are saved', r.success && r.data.created === 3 && r.data.updated === 1 && r.data.skipped === 3 && !r.data.failed.length, JSON.stringify(r));
+  const cement = await M.Product.findOne({ tenant_id: T, sku: 'CEM-50' }).lean();
+  ok('with price, cost, unit and opening stock in the branch', cement.price === 95 && cement.cost_price === 80 && cement.unit === 'bag' && cement.stock_qty === 1200 && cement.branch_stock[0].qty === 1200 && !!cement.slug, JSON.stringify(cement).slice(0, 300));
+  ok('the opening stock is a stock movement', !!(await M.StockMovement.findOne({ product_id: cement._id, quantity: 1200, notes: 'Opening stock (import)' })));
+  ok('one category made for both', (await M.Category.countDocuments({ tenant_id: T, name: /^building$/i })) === 1);
+  ok('the existing paint updated, its stock unchanged', (await M.Product.findOne({ tenant_id: T, sku: 'PNT-4' }).lean()).price === 130 && (await M.Product.findOne({ tenant_id: T, sku: 'PNT-4' }).lean()).stock_qty === 0);
+  const delivery = await M.Product.findOne({ tenant_id: T, name: 'Delivery' }).lean();
+  ok('a service has no stock and gets a code', delivery.item_type === 'service' && delivery.stock_qty === 0 && !!delivery.sku);
+  r = await api('POST', '/imports/products/check', owner.token, { rows: productRows.slice(0, 2) });
+  ok('importing the same file again changes nothing', r.data.results.every((x) => x.status === 'same'), JSON.stringify(r.data.results));
+
+  // Customers
+  r = await api('POST', '/imports/customers/check', accountant.token, { rows: [
+    { name: 'Kwame Asare', phone: '+233 24 411 1222', address: 'Kumasi' },
+    { name: 'Efua Doe', phone: '0201112223', email: 'efua@x.test' },
+    { name: 'Bad Mail', email: 'not-an-email' },
+    { name: 'Efua again', email: 'EFUA@x.test' },
+  ] });
+  ok('customers: matched by phone however written', r.data.results[0].status === 'update' && /address → Kumasi/.test(r.data.results[0].messages.join()), JSON.stringify(r.data.results[0]));
+  ok('a bad email and a repeat are caught', r.data.results[2].status === 'error' && r.data.results[3].status === 'error' && /row 3/.test(r.data.results[3].messages[0]));
+  const twice = await Promise.all([1, 2].map(() => api('POST', '/imports/customers/run', accountant.token, { rows: [{ name: 'Twice Ltd', phone: '0559990001' }] })));
+  ok('two runs at once do not make two customers', (await M.Customer.countDocuments({ tenant_id: T, phone: '0559990001' })) === 1, twice.map((x) => x.status).join());
+
+  // Suppliers
+  r = await api('POST', '/imports/suppliers/run', owner.token, { rows: [{ name: 'Ghacem Ltd', phone: '0302000000', payment_terms: '30 days' }, { name: 'Ghacem Ltd' }] });
+  ok('suppliers: saved, repeats refused', r.data.created === 1 && r.data.skipped === 1);
+
+  // Employees
+  await M.Employee.create({ tenant_id: T, name: 'Old Hand', employee_code: 'EMP-0007', gross_salary: 2000 });
+  const staffRows = [
+    { name: 'Kofi Boateng', job_title: 'Storekeeper', department: 'Warehouse', gross_salary: '3,500', start_date: '01/03/2024', employment_type: 'Full time', payment_method: 'MoMo', momo_number: '0244000000' },
+    { name: 'Akua Sarpong', department: 'warehouse', gross_salary: '2800', start_date: '2024-02-30' },
+    { name: 'Yaw Contract', gross_salary: '1500', employment_type: 'Casual', branch: 'Kumasi' },
+    { name: 'Old Hand', employee_code: 'emp-0007', gross_salary: '2500' },
+    { name: 'Nope', gross_salary: '1000', employment_type: 'forever' },
+  ];
+  r = await api('POST', '/imports/employees/check', owner.token, { rows: staffRows });
+  ok('the owner may import staff too', r.success);
+  r = await api('POST', '/imports/employees/check', hr.token, { rows: staffRows });
+  const er = r.data.results;
+  ok('employees: new, bad date, casual = contract, update by code, bad type', er.map((x) => x.status).join() === 'new,error,new,update,error', JSON.stringify(er.map((x) => [x.status, x.messages])));
+  ok('codes are given after the highest', /EMP-0008/.test(er[0].messages.join()) && /EMP-0009/.test(er[2].messages.join()), JSON.stringify([er[0].messages, er[2].messages]));
+  ok('the salary change is shown', /salary 2000 → 2500/.test(er[3].messages.join()));
+  r = await api('POST', '/imports/employees/run', hr.token, { rows: staffRows });
+  ok('run: 2 new, 1 updated', r.data.created === 2 && r.data.updated === 1, JSON.stringify(r));
+  const kofiB = await M.Employee.findOne({ tenant_id: T, name: 'Kofi Boateng' }).populate('department_id').lean();
+  ok('with salary, start date read day-first, MoMo and department', kofiB.gross_salary === 3500 && kofiB.start_date.toISOString().slice(0, 10) === '2024-03-01' && kofiB.payment_method === 'momo' && kofiB.department_id.name === 'Warehouse' && kofiB.employee_code === 'EMP-0008', JSON.stringify(kofiB).slice(0, 400));
+  ok('the contract worker in the Kumasi branch', (await M.Employee.findOne({ tenant_id: T, name: 'Yaw Contract' }).lean()).branch_id.equals(kumasi._id));
+  ok('the old hand got the raise', (await M.Employee.findOne({ tenant_id: T, employee_code: 'EMP-0007' }).lean()).gross_salary === 2500);
+
+  // What customers owe
+  const asOf = new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10);
+  const owedRows = [
+    { customer: 'Kwame Ltd', amount: '2,450.00', reference: 'OLD-0192', invoice_date: '01/10/2026', due_date: '31/10/2026' },
+    { customer: 'Brand New Traders', amount: '800', phone: '0277000111' },
+    { customer: 'Zero Owed', amount: '0' },
+    { customer: 'Future', amount: '10', invoice_date: '01/01/2099' },
+  ];
+  r = await api('POST', '/imports/customer_balances/check', clerk.token, { rows: owedRows, as_of: asOf });
+  ok('sales staff cannot bring in balances', r.status === 403);
+  r = await api('POST', '/imports/customer_balances/check', accountant.token, { rows: owedRows, as_of: '2099-01-01' });
+  ok('the opening date cannot be in the future', r.status === 400);
+  r = await api('POST', '/imports/customer_balances/check', accountant.token, { rows: owedRows, as_of: asOf });
+  ok('balances: matched, new, zero and future refused', r.data.results.map((x) => x.status).join() === 'new,new,error,error' && r.data.summary.total === 3250 && /New customer/.test(r.data.results[1].messages.join()) && !/New customer/.test(r.data.results[0].messages.join()), JSON.stringify(r.data));
+  r = await api('POST', '/imports/customer_balances/run', accountant.token, { rows: owedRows, as_of: asOf });
+  ok('run: two unpaid invoices', r.data.created === 2, JSON.stringify(r));
+  const ob = await M.Invoice.findOne({ tenant_id: T, customer_id: kwame._id, notes: /OLD-0192/ }).lean();
+  ok('Kwame\'s is overdue, on his record, for the full amount', ob && ob.status === 'overdue' && ob.amount_due === 2450 && ob.due_date.toISOString().slice(0, 10) === '2026-10-31', JSON.stringify(ob).slice(0, 300));
+  const je = await M.JournalEntry.findById(ob.journal_entry_id).lean();
+  const codesOf = async (entry) => { const accts = await M.Account.find({ _id: { $in: entry.lines.map((l) => l.account_id) } }).lean(); const byId = new Map(accts.map((a) => [String(a._id), a.code])); return entry.lines.map((l) => `${byId.get(String(l.account_id))}:${l.debit || -l.credit}`).join(); };
+  ok('posted as receivable against owner\'s equity, not sales', je && (await codesOf(je)) === '1110:2450,3001:-2450', je && (await codesOf(je)));
+  ok('the new customer was made', !!(await M.Customer.findOne({ tenant_id: T, name: 'Brand New Traders', phone: '0277000111' })));
+  r = await api('POST', '/imports/customer_balances/check', accountant.token, { rows: owedRows.slice(0, 2), as_of: asOf });
+  ok('the same balances cannot be brought in twice', r.data.results.every((x) => x.status === 'error' && /imported before/.test(x.messages[0])), JSON.stringify(r.data.results));
+  r = await api('GET', '/receivables', accountant.token);
+  ok('they show in receivables', r.data.customers.some((c) => c.name === 'Brand New Traders' && c.due === 800));
+
+  // What you owe suppliers
+  r = await api('POST', '/imports/supplier_balances/run', accountant.token, { rows: [{ supplier: 'Ghacem Ltd', amount: '18000', reference: 'GH-55120', due_date: '31/12/2026' }, { supplier: 'New Haulage', amount: '600' }], as_of: asOf });
+  ok('supplier balances become bills', r.data.created === 2, JSON.stringify(r));
+  const bill = await M.VendorBill.findOne({ tenant_id: T, notes: /GH-55120/ }).lean();
+  ok('a posted bill owed to the supplier', bill.status === 'posted' && bill.amount_due === 18000 && !!bill.supplier_id && (await codesOf(await M.JournalEntry.findById(bill.journal_entry_id).lean())) === '3001:18000,2001:-18000');
+
+  // Account balances
+  const acctRows = [
+    { account: '1001', debit: '25,000' },
+    { account: 'Long-Term Loans', balance: '10000' },
+    { account: '1110', debit: '500' },
+    { account: '9999', debit: '1' },
+  ];
+  r = await api('POST', '/imports/account_balances/check', accountant.token, { rows: acctRows, as_of: asOf });
+  ok('accounts: by code or name; receivables and unknown refused', r.data.results.map((x) => x.status).join() === 'new,new,error,error' && /customers/.test(r.data.results[2].messages[0]), JSON.stringify(r.data.results));
+  ok('the difference goes to equity', r.data.summary.debit === 25000 && r.data.summary.credit === 10000 && r.data.summary.to_equity === 15000);
+  r = await api('POST', '/imports/account_balances/run', accountant.token, { rows: acctRows, as_of: asOf });
+  ok('all or nothing while any row has a problem', r.status === 400 && /together/.test(r.message));
+  r = await api('POST', '/imports/account_balances/run', accountant.token, { rows: acctRows.slice(0, 2), as_of: asOf });
+  const ent = r.data?.posted && await M.JournalEntry.findById(r.data.posted.entry_id).lean();
+  ok('posted as one balanced entry on the opening date', ent && (await codesOf(ent)) === '1001:25000,2210:-10000,3001:-15000' && ent.entry_date.toISOString().slice(0, 10) === asOf, ent && (await codesOf(ent)));
+  r = await api('POST', '/imports/account_balances/check', accountant.token, { rows: acctRows.slice(0, 1), as_of: asOf });
+  ok('a second time warns it adds to them', r.data.warnings.some((w) => /already imported/.test(w)));
+
+  r = await api('GET', '/imports/history', owner.token);
+  ok('the history lists each import with who ran it', r.data.length >= 8 && r.data.some((h) => h.kind === 'products' && h.file_name === 'stock.xlsx' && h.created === 3 && h.by_name === 'Abena' && h.status === 'done'), JSON.stringify(r.data.slice(0, 2)));
+  ok('HR sees only staff imports', (await api('GET', '/imports/history', hr.token)).data.every((h) => h.kind === 'employees'));
 }
 
 main()

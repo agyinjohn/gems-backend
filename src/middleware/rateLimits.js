@@ -72,6 +72,10 @@ module.exports = {
   documentUpload: make({ windowMs: HOUR, max: 60, key: (req) => `docs|${req.user?._id || ip(req)}`,
     message: 'Many documents were uploaded in the last hour. Please wait a little before adding more.' }),
 
+  // Checking and running spreadsheet imports, per person.
+  importRows: make({ windowMs: HOUR, max: 120, key: (req) => `imports|${req.user?._id || ip(req)}`,
+    message: 'Too many imports in an hour. Please wait a little.' }),
+
   // A customer's quote link: reading and answering it, by address.
   quoteLink: make({ windowMs: HOUR, max: 120, key: ip,
     message: 'Too many requests. Please wait a little and try again.' }),
