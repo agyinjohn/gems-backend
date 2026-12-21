@@ -74,6 +74,11 @@ const EVENTS = {
     label: 'Comment on a todo', hint: 'A comment on your todo, or on one shared with you.', email: false },
   todo_overdue:             { category: 'work', direct: true,
     label: 'Shared todo overdue', hint: 'A todo shared with you passed its due date unfinished.', email: false },
+  // The team
+  announcement:             { category: 'team', direct: true,
+    label: 'New notice', hint: 'A notice on the board was posted to you.', email: false },
+  announcement_important:   { category: 'team', direct: true, locked: ['in_app', 'email'],
+    label: 'Important notice', hint: 'A notice marked important. Always by email too.', email: true },
   // Projects and contracts
   project_report:           { category: 'projects', roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
     label: 'Project report submitted', hint: 'A project lead sent in a progress report.', email: true },

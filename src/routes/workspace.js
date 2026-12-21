@@ -5,6 +5,7 @@ const limits = require('../middleware/rateLimits');
 const audit = require('../utils/audit');
 const { Tenant } = require('../models');
 const { writeCompanyExport } = require('../services/companyExportService');
+const team = require('../controllers/teamController');
 
 /**
  * The company's own workspace: its data, its people talking to each other,
@@ -32,5 +33,27 @@ router.get('/company-data/export', authenticate, requireTenant, authorize('busin
     res.destroy(err);
   }
 });
+
+// ── Notice board ─────────────────────────────────────────────────────────────
+const signedIn = [authenticate, requireTenant];
+router.get('/announcements', signedIn, team.listAnnouncements);
+router.get('/announcements/unread-count', signedIn, team.unreadAnnouncements);
+router.post('/announcements', signedIn, team.createAnnouncement);
+router.put('/announcements/:id', signedIn, team.updateAnnouncement);
+router.delete('/announcements/:id', signedIn, team.deleteAnnouncement);
+router.post('/announcements/:id/read', signedIn, team.readAnnouncement);
+router.get('/announcements/:id/readers', signedIn, team.announcementReaders);
+
+// ── Staff chat ───────────────────────────────────────────────────────────────
+router.get('/staff-chat/people', signedIn, team.chatPeople);
+router.get('/staff-chat/conversations', signedIn, team.listConversations);
+router.get('/staff-chat/unread', signedIn, team.chatUnread);
+router.post('/staff-chat/direct', signedIn, team.openDirect);
+router.post('/staff-chat/groups', signedIn, team.createGroup);
+router.patch('/staff-chat/groups/:id', signedIn, team.updateGroup);
+router.get('/staff-chat/conversations/:id/messages', signedIn, team.listMessages);
+router.post('/staff-chat/conversations/:id/messages', signedIn, team.sendMessage);
+router.post('/staff-chat/conversations/:id/read', signedIn, team.markConversationRead);
+router.delete('/staff-chat/messages/:id', signedIn, team.deleteMessage);
 
 module.exports = router;

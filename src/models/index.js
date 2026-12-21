@@ -2581,3 +2581,7 @@ otpVerificationSchema.index({ email: 1 }, { unique: true, sparse: true });
 const OtpVerification = mongoose.model('OtpVerification', otpVerificationSchema);
 
 Object.assign(module.exports, { OtpVerification });
+
+// The company workspace (notices, staff chat, calendar, documents) lives in its own file.
+const { withJson: _withJson, ...workspaceModels } = require('./workspace');
+Object.assign(module.exports, workspaceModels);
