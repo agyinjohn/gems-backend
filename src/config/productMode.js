@@ -7,6 +7,7 @@ const VALID_MODES = ['full', 'pos', 'storefront', 'accounting'];
 const MODE = (process.env.PRODUCT_MODE || 'full').toLowerCase();
 
 const PUBLIC_PREFIXES = [
+  '/site/',
   '/auth/',
   '/auth/login',
   '/auth/forgot-password',

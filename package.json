@@ -16,7 +16,7 @@
     "db:migrate-branch-stock": "node src/config/migrateBranchStock.js",
     "db:fix-sale-cogs": "node src/config/fixSaleCogs.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/money.e2e.js && node test/e2e/reports.e2e.js && node test/e2e/cogs.e2e.js && node test/e2e/perf.e2e.js",
+    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/money.e2e.js && node test/e2e/reports.e2e.js && node test/e2e/cogs.e2e.js && node test/e2e/perf.e2e.js && node test/e2e/siteContact.e2e.js",
     "load:seed": "node test/load/seedBig.js",
     "load:time": "node test/load/timeEndpoints.js"
   },

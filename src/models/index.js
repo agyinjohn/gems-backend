@@ -1228,6 +1228,9 @@ const platformSettingsSchema = new Schema({
   // Platform identity
   platform_name:  { type: String, default: 'GEMS' },
   support_email:  { type: String, default: 'support@gthink.com' },
+  // Where the public website's texts go, and the number it shows for calls,
+  // texts and WhatsApp. Empty until set: the website then offers email only.
+  support_phone:  { type: String, default: '' },
   platform_logo:  { type: String, default: '' },
   // Payment gateway
   paystack_public_key:  { type: String, default: '' },

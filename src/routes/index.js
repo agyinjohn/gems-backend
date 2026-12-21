@@ -95,6 +95,10 @@ router.post('/auth/login', limits.login, auth.login);
 router.post('/auth/2fa/verify', limits.login, auth.verifyTwoFactor);
 router.post('/auth/2fa/resend', limits.twoFactorCode, auth.resendTwoFactor);
 router.get('/auth/login-config', auth.getLoginConfig);
+// The public website's contact details and contact form; see siteContactController.
+const siteContact = require('../controllers/siteContactController');
+router.get('/site/contact-info', siteContact.getContactInfo);
+router.post('/site/contact', limits.siteContact, siteContact.sendContactMessage);
 router.get('/auth/me', authenticate, auth.getMe);
 router.post('/auth/change-password', authenticate, limits.resetPassword, auth.changePassword);
 router.post('/auth/forgot-password', limits.forgotPassword, auth.forgotPassword);
@@ -226,18 +230,32 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
   const { PlatformSettings } = require('../models');
   const {
     trial_days, grace_days, plans, currency, auto_renew_default,
-    platform_name, support_email, platform_logo,
+    platform_name, support_email, support_phone, platform_logo,
     paystack_public_key, paystack_secret_key, paystack_webhook_url,
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days,
     audit_retention_days, feature_flags, marketplace_commission_pct,
     sms_bundles, sms_sender_id, mnotify_api_key, gthink_api_key, show_demo_accounts,
   } = req.body;
+  // The website sends visitors' messages to these, so a slip here would lose
+  // them silently. Checked before anything is saved.
+  if (support_email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(support_email).trim())) {
+    return res.status(400).json({ success: false, message: 'The support email does not look like an email address.' });
+  }
+  let supportPhone;
+  if (support_phone !== undefined) {
+    const raw = String(support_phone || '').trim();
+    supportPhone = raw ? require('../services/smsService').normalisePhone(raw) : '';
+    if (raw && !/^\+\d{9,15}$/.test(supportPhone || '')) {
+      return res.status(400).json({ success: false, message: 'The support phone should be a full number, like 024 155 0366 or +233 24 155 0366.' });
+    }
+  }
   let settings = await PlatformSettings.findOne();
   if (!settings) settings = new PlatformSettings();
+  if (supportPhone !== undefined) settings.support_phone = supportPhone;
   const fields = {
     trial_days, grace_days, currency, auto_renew_default,
-    platform_name, support_email, platform_logo,
+    platform_name, support_email: support_email === undefined ? undefined : String(support_email).trim().toLowerCase(), platform_logo,
     paystack_public_key, paystack_webhook_url,
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days, audit_retention_days,

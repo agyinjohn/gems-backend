@@ -63,6 +63,10 @@ module.exports = {
   storeAuth: make({ windowMs: 15 * MIN, max: 15, key: byEmail, skipSuccessfulRequests: true,
     message: 'Too many attempts. Please wait a few minutes and try again.' }),
 
+  // The public website's contact form: enough for a real person, not a flood.
+  siteContact: make({ windowMs: HOUR, max: 5, key: ip,
+    message: 'You have sent several messages already. Please wait a while, or call or WhatsApp us.' }),
+
   // Anonymous submissions with files.
   publicSubmit: make({ windowMs: HOUR, max: 20, key: ip,
     message: 'Too many submissions from this connection. Please try again later.' }),

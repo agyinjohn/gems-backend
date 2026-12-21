@@ -21,7 +21,7 @@ const getTransporter = () => {
 const configured = () => !!(process.env.PLATFORM_GMAIL_USER && process.env.PLATFORM_GMAIL_APP_PASSWORD);
 
 /** Never throws: returns { sent, reason }. Gthink once its key is set; Gmail until then. */
-async function sendPlatformMail({ to, subject, text, html }) {
+async function sendPlatformMail({ to, subject, text, html, replyTo }) {
   const gthink = require('./gthinkService');
   if (await gthink.configured()) {
     const r = await gthink.sendEmail({ to, subject, html, text });
@@ -31,7 +31,7 @@ async function sendPlatformMail({ to, subject, text, html }) {
   }
   if (!configured()) return { sent: false, reason: 'Missing Gmail credentials' };
   try {
-    await getTransporter().sendMail({ from: `"GEMS" <${process.env.PLATFORM_GMAIL_USER}>`, to, subject, text, html });
+    await getTransporter().sendMail({ from: `"GEMS" <${process.env.PLATFORM_GMAIL_USER}>`, to, subject, text, html, ...(replyTo && { replyTo }) });
     return { sent: true };
   } catch (err) {
     console.error('[PLATFORM MAIL ERROR]', err.message);
