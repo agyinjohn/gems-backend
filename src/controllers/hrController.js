@@ -1,5 +1,6 @@
 const hr = require('../services/hrService');
 const audit = require('../utils/audit');
+const { notifyLater } = require('../services/staffNotifyService');
 
 const listEmployees = async (req, res) => {
   const data = await hr.listEmployees(req.tenant_id, req.branchFilter);
@@ -37,6 +38,16 @@ const terminateEmployee = async (req, res) => {
 const approveLeave = async (req, res) => {
   const data = await hr.approveLeaveRequest(req.tenant_id, req.params.id, req.user._id, req.body.status);
   res.json({ success: true, data });
+  const approved = data.status === 'approved';
+  const day = (d) => new Date(d).toISOString().slice(0, 10);
+  notifyLater('leave_decided', {
+    tenantId: req.tenant_id,
+    employees: [data.employee_id],
+    actor: req.user,
+    title: approved ? 'Your leave was approved' : 'Your leave was not approved',
+    message: `${day(data.start_date)} to ${day(data.end_date)}, decided by ${req.user.name}.`,
+    link: '/ess',
+  });
 };
 
 const runPayroll = async (req, res) => {
@@ -46,6 +57,14 @@ const runPayroll = async (req, res) => {
   }
   const data = await hr.runPayroll(req.tenant_id, { employee_id, month, year, allowance_lines, deduction_lines });
   await audit(req, 'RUN_PAYROLL', 'hr', `${req.user.name} ran payroll for employee`, { payroll_id: data._id });
+  notifyLater('payroll_submitted', {
+    tenantId: req.tenant_id,
+    branchId: data.branch_id,
+    actor: req.user,
+    title: `Payroll for ${month}/${year} needs approval`,
+    message: `${req.user.name} ran pay for one employee, net GHS ${Number(data.net_salary || 0).toFixed(2)}.`,
+    link: '/hr/payroll',
+  });
   res.status(201).json({ success: true, data });
 };
 
@@ -56,6 +75,15 @@ const runBulkPayroll = async (req, res) => {
   }
   const data = await hr.runBulkPayroll(req.tenant_id, { month, year, allowance_lines, deduction_lines });
   await audit(req, 'RUN_BULK_PAYROLL', 'hr', `${req.user.name} ran bulk payroll for ${month}/${year}`, { created: data.created.length });
+  if (data.created.length) {
+    notifyLater('payroll_submitted', {
+      tenantId: req.tenant_id,
+      actor: req.user,
+      title: `Payroll for ${month}/${year} needs approval`,
+      message: `${req.user.name} ran pay for ${data.created.length} employee(s).`,
+      link: '/hr/payroll',
+    });
+  }
   res.status(201).json({ success: true, data });
 };
 

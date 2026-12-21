@@ -81,8 +81,10 @@ const {
   Supplier, PurchaseOrder, Product, StockMovement,
   Account, Expense, JournalEntry,
   Department, Employee, Attendance, LeaveRequest, PayrollRun,
-  Customer, Lead, ContactHistory, Order, Coupon,
+  Customer, Lead, ContactHistory, Order, Coupon, Notification,
 } = require('../models');
+const mongoose = require('mongoose');
+const { notifyLater } = require('../services/staffNotifyService');
 
 // AUTH
 router.post('/auth/login', limits.login, auth.login);
@@ -1385,24 +1387,33 @@ router.patch('/purchase-orders/:id/pay', authenticate, requireTenant, requireMod
 router.post('/purchase-orders/:id/receive', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementReceiveRoles), procurement.receiveGoods);
 
 
+// NOTIFICATIONS — each person's own; who gets what is decided in staffNotifyService.
 router.get('/notifications', authenticate, async (req, res) => {
-  if (req.user.role === 'platform_admin') {
-    return res.json({ success: true, data: [] });
-  }
-  const tid = req.tenant_id;
-  const [lowStock, pendingLeave, pendingOrders, pendingPOs] = await Promise.all([
-    Product.find({ tenant_id: tid, is_active: true, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] } }).sort('stock_qty').limit(5),
-    LeaveRequest.find({ tenant_id: tid, status: 'pending' }).populate('employee_id', 'name').sort({ createdAt: -1 }).limit(5),
-    Order.find({ tenant_id: tid, payment_status: 'pending' }).sort({ createdAt: -1 }).limit(5),
-    PurchaseOrder.find({ tenant_id: tid, status: 'pending_approval' }).sort({ createdAt: -1 }).limit(5),
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+  const filter = { user_id: req.user._id };
+  if (req.query.unread === 'true') filter.read_at = null;
+  if (typeof req.query.category === 'string' && /^[a-z]+$/.test(req.query.category)) filter.category = req.query.category;
+  // Older pages: pass the createdAt of the last item seen.
+  if (req.query.before && !Number.isNaN(Date.parse(req.query.before))) filter.createdAt = { $lt: new Date(req.query.before) };
+  const [data, unread] = await Promise.all([
+    Notification.find(filter).sort({ createdAt: -1 }).limit(limit + 1).lean(),
+    Notification.countDocuments({ user_id: req.user._id, read_at: null }),
   ]);
-  const notifications = [
-    ...lowStock.map(p => ({ id: `ls-${p._id}`, type: 'warning', title: 'Low Stock', message: `${p.name} has only ${p.stock_qty} units left`, link: '/inventory' })),
-    ...pendingLeave.map(l => ({ id: `lv-${l._id}`, type: 'info', title: 'Leave Request', message: `${l.employee_id?.name || 'Employee'} requested ${l.leave_type} leave`, link: '/hr/leave' })),
-    ...pendingOrders.map(o => ({ id: `or-${o._id}`, type: 'info', title: 'Unpaid Order', message: `Order ${o.order_number} from ${o.customer_name} is pending payment`, link: '/orders' })),
-    ...pendingPOs.map(p => ({ id: `po-${p._id}`, type: 'warning', title: 'PO Awaiting Approval', message: `${p.po_number} needs approval`, link: '/procurement' })),
-  ];
-  res.json({ success: true, data: notifications });
+  res.json({ success: true, data: data.slice(0, limit).map(n => ({ ...n, id: String(n._id) })), unread, has_more: data.length > limit });
+});
+router.get('/notifications/unread-count', authenticate, async (req, res) => {
+  const unread = await Notification.countDocuments({ user_id: req.user._id, read_at: null });
+  res.json({ success: true, data: { unread } });
+});
+router.post('/notifications/read-all', authenticate, async (req, res) => {
+  await Notification.updateMany({ user_id: req.user._id, read_at: null }, { $set: { read_at: new Date() } });
+  res.json({ success: true });
+});
+router.patch('/notifications/:id/read', authenticate, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: 'Not found.' });
+  const data = await Notification.findOneAndUpdate({ _id: req.params.id, user_id: req.user._id }, { $set: { read_at: new Date() } }, { new: true }).lean();
+  if (!data) return res.status(404).json({ success: false, message: 'Not found.' });
+  res.json({ success: true, data });
 });
 
 // EMPLOYEE SELF-SERVICE
@@ -1461,6 +1472,16 @@ router.post('/ess/leave-requests', authenticate, async (req, res) => {
   if (!employee.tenant_id) await Employee.findByIdAndUpdate(employee._id, { tenant_id });
   const data = await LeaveRequest.create({ tenant_id, branch_id: employee.branch_id || null, employee_id: employee._id, leave_type: leave_type || 'annual', start_date, end_date, reason });
   res.status(201).json({ success: true, data });
+  const day = (d) => new Date(d).toISOString().slice(0, 10);
+  notifyLater('leave_requested', {
+    tenantId: tenant_id,
+    branchId: employee.branch_id,
+    employees: [employee.manager_id],
+    actor: req.user,
+    title: `Leave request from ${employee.name}`,
+    message: `${String(leave_type || 'annual').replace(/_/g, ' ')} leave, ${day(start_date)} to ${day(end_date)}.`,
+    link: '/hr/leave',
+  });
 });
 router.get('/ess/payslips', authenticate, async (req, res) => {
   const employee = await resolveEssEmployee(req);
@@ -1714,6 +1735,14 @@ router.post('/payroll/bulk', authenticate, requireTenant, authorize(...hrRoles),
 router.patch('/payroll/:id/approve', authenticate, requireTenant, authorize('business_owner', 'accountant'), async (req, res) => {
   const data = await PayrollRun.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, { status: 'approved', approved_by: req.user._id }, { new: true });
   if (data) {
+    notifyLater('payslip_ready', {
+      tenantId: req.tenant_id,
+      employees: [data.employee_id],
+      actor: req.user,
+      title: `Your payslip for ${data.month}/${data.year} is ready`,
+      message: 'Open My Portal to view or download it.',
+      link: '/ess',
+    });
     const emp = await Employee.findById(data.employee_id).select('name');
     const ref = `${emp?.name || data.employee_id}-${data.month}-${data.year}`;
     await logPayment({ tenant_id: req.tenant_id, source: 'payroll', reference: `PAYROLL-${ref}`, amount: data.net_salary, method: 'bank_transfer', status: 'success', payer_name: emp?.name, description: `Payroll approved for ${emp?.name || data.employee_id} â€” ${data.month}/${data.year}`, source_id: data._id, recorded_by: req.user._id });
@@ -1773,6 +1802,16 @@ router.patch('/hr/payroll-settings', authenticate, requireTenant, businessOwnerO
 router.post('/payroll/batches', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
   const data = await hrService.runPayrollBatch(req.tenant_id, req.body, req.user._id, req.branchFilter);
   res.status(201).json({ success: true, data });
+  if (data.created?.length) {
+    notifyLater('payroll_submitted', {
+      tenantId: req.tenant_id,
+      branchId: data.batch?.branch_id,
+      actor: req.user,
+      title: `Payroll for ${data.batch?.label || `${data.batch?.month}/${data.batch?.year}`} needs approval`,
+      message: `${req.user.name} ran pay for ${data.created.length} employee(s), net GHS ${Number(data.batch?.total_net || 0).toFixed(2)}.`,
+      link: '/hr/payroll',
+    });
+  }
 });
 
 router.get('/payroll/batches', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
@@ -1787,6 +1826,14 @@ router.get('/payroll/batches/:id', authenticate, requireTenant, requireModule('h
 
 router.patch('/payroll/batches/:id/approve', authenticate, requireTenant, authorize('business_owner', 'accountant'), async (req, res) => {
   const batch = await hrService.approvePayrollBatch(req.tenant_id, req.params.id, req.user._id);
+  PayrollRun.find({ tenant_id: req.tenant_id, batch_id: batch._id }).select('employee_id').lean().then((runs) => notifyLater('payslip_ready', {
+    tenantId: req.tenant_id,
+    employees: runs.map((r) => r.employee_id),
+    actor: req.user,
+    title: `Your payslip for ${batch.label || `${batch.month}/${batch.year}`} is ready`,
+    message: 'Open My Portal to view or download it.',
+    link: '/ess',
+  })).catch(() => {});
   const ref = `BATCH-${batch.label?.replace(/\s+/g, '-') || batch._id}`;
   await logPayment({ tenant_id: req.tenant_id, source: 'payroll', reference: `PAYROLL-${ref}`, amount: batch.total_net, method: 'bank_transfer', status: 'success', description: `Payroll approved — ${batch.label} (${batch.employee_count} employees)`, source_id: batch._id, recorded_by: req.user._id });
   res.json({ success: true, data: batch });

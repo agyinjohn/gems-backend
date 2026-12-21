@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const { Tenant, Product, Order, Customer } = require('../models');
+const { notifyLater } = require('../services/staffNotifyService');
 const {
   initializePaystackTransaction, fetchPaystackTransaction,
   isPaystackTransactionPaid, fulfillStorefrontOrders, resolvePaystackEmail,
@@ -263,6 +264,13 @@ const submitRequest = async (req, res) => {
   notifyClient(order, 'service_request_received', {
     services: items.map(i => i.product_name).join(', '),
   }).catch(() => {});
+  notifyLater('service_request_received', {
+    tenantId: order.tenant_id,
+    branchId: order.branch_id,
+    title: `New service request ${order.order_number}`,
+    message: `${order.customer_name || 'A customer'} asked for ${items.map(i => i.product_name).join(', ')}. It needs a quote.`,
+    link: '/service-requests',
+  });
 };
 
 /* ── Staff: the queue ─────────────────────────────────────────────────────── */

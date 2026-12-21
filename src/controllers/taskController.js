@@ -1,5 +1,6 @@
 const { WorkTask, Employee } = require('../models');
 const audit = require('../utils/audit');
+const { notifyLater } = require('../services/staffNotifyService');
 
 // Roles that may hand work to anyone in their scope. Anyone else may assign
 // only to the employees who report to them (Employee.manager_id).
@@ -128,6 +129,14 @@ const createTasks = async (req, res) => {
     priority: ['low', 'normal', 'high'].includes(priority) ? priority : 'normal',
   })));
   res.status(201).json({ success: true, data: docs });
+  notifyLater('task_assigned', {
+    tenantId: req.tenant_id,
+    employees: docs.map((d) => d.assignee_id),
+    actor: req.user,
+    title: `New task: ${docs[0].title}`,
+    message: `${req.user.name} gave you a task, due ${due.toISOString().slice(0, 10)}.`,
+    link: '/tasks',
+  });
   await audit(req, 'ASSIGN_TASK', 'tasks', `${req.user.name} assigned "${String(title).trim()}" to ${docs.length} employee(s)`, { count: docs.length });
 };
 
@@ -149,11 +158,22 @@ const setStatus = async (req, res) => {
   if (!task) return res.status(404).json({ success: false, message: 'Task not found.' });
   if (forbidden) return res.status(403).json({ success: false, message: 'Access denied.' });
 
+  const finished = status === 'done' && task.status !== 'done';
   task.status = status;
   task.completed_at = status === 'done' ? new Date() : undefined;
   if (note !== undefined) task.completion_note = String(note).trim();
   await task.save();
   res.json({ success: true, data: task });
+  if (finished) {
+    notifyLater('task_completed', {
+      tenantId: req.tenant_id,
+      users: [task.assigned_by],
+      actor: req.user,
+      title: `Task done: ${task.title}`,
+      message: `${req.user.name} marked it done.${task.completion_note ? ` Note: ${task.completion_note}` : ''}`,
+      link: '/tasks',
+    });
+  }
 };
 
 const updateTask = async (req, res) => {

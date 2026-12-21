@@ -1,5 +1,8 @@
 const procurement = require('../services/procurementService');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
+const { notifyLater } = require('../services/staffNotifyService');
+
+const money = (n) => `GHS ${Number(n || 0).toLocaleString('en-GH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function handleError(res, err) {
   const status = err.status || 500;
@@ -71,6 +74,14 @@ const submitPurchaseOrder = async (req, res) => {
   try {
     const data = await procurement.submitPurchaseOrder(req.tenant_id, req.params.id);
     res.json({ success: true, data, message: 'PO submitted for approval.' });
+    notifyLater('po_submitted', {
+      tenantId: req.tenant_id,
+      branchId: data.branch_id,
+      actor: req.user,
+      title: `${data.po_number} needs approval`,
+      message: `${req.user.name} submitted a purchase order for ${money(data.total_cost)}.`,
+      link: '/procurement',
+    });
   } catch (err) { handleError(res, err); }
 };
 
@@ -78,6 +89,14 @@ const approvePurchaseOrder = async (req, res) => {
   try {
     const data = await procurement.approvePurchaseOrder(req.tenant_id, req.user._id, req.params.id);
     res.json({ success: true, data });
+    notifyLater('po_approved', {
+      tenantId: req.tenant_id,
+      users: [data.created_by],
+      actor: req.user,
+      title: `${data.po_number} was approved`,
+      message: `${req.user.name} approved it. It can now be sent to the supplier.`,
+      link: '/procurement',
+    });
   } catch (err) { handleError(res, err); }
 };
 
@@ -92,6 +111,14 @@ const cancelPurchaseOrder = async (req, res) => {
   try {
     const data = await procurement.cancelPurchaseOrder(req.tenant_id, req.params.id, req.body.reason);
     res.json({ success: true, data, message: 'PO cancelled.' });
+    notifyLater('po_cancelled', {
+      tenantId: req.tenant_id,
+      users: [data.created_by],
+      actor: req.user,
+      title: `${data.po_number} was cancelled`,
+      message: `${req.user.name} cancelled it.${req.body.reason ? ` Reason: ${req.body.reason}` : ''}`,
+      link: '/procurement',
+    });
   } catch (err) { handleError(res, err); }
 };
 
