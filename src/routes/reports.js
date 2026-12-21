@@ -15,7 +15,9 @@ router.use(authenticate, requireTenant, requireFeature('reports'));
  * managers, sales staff, accountant). A custom role needs the page itself;
  * customRolePolicy only checks the /reports prefix, which both pages share.
  */
-const REPORTS_PAGE = { roles: ['business_owner', 'accountant', 'hr_manager'], pages: ['/reports'] };
+const REPORTS_PAGE = { roles: ['business_owner', 'accountant'], pages: ['/reports'] };
+// The HR manager sees only the people and payroll part of Reports.
+const HR_REPORT = { roles: ['business_owner', 'accountant', 'hr_manager'], pages: ['/reports'] };
 const DAILY_PAGE = { roles: ['business_owner', 'branch_manager', 'sales_staff', 'accountant'], pages: ['/daily-sales', '/reports'] };
 
 function allowed(user, rule) {
@@ -35,13 +37,13 @@ function pinBranch(req, res, next) {
   next();
 }
 
-router.get('/reports/branches', only(REPORTS_PAGE, DAILY_PAGE), reports.getBranches);
+router.get('/reports/branches', only(REPORTS_PAGE, HR_REPORT, DAILY_PAGE), reports.getBranches);
 router.get('/reports/daily', only(DAILY_PAGE), pinBranch, reports.getDaily);
 router.get('/reports/overview', only(REPORTS_PAGE), pinBranch, reports.getOverview);
 router.get('/reports/sales', only(REPORTS_PAGE), pinBranch, reports.getSales);
 router.get('/reports/inventory', only(REPORTS_PAGE), pinBranch, reports.getInventory);
 router.get('/reports/finance', only(REPORTS_PAGE), pinBranch, reports.getFinance);
-router.get('/reports/hr', only(REPORTS_PAGE), pinBranch, reports.getHr);
+router.get('/reports/hr', only(HR_REPORT), pinBranch, reports.getHr);
 router.get('/reports/procurement', only(REPORTS_PAGE), pinBranch, reports.getProcurement);
 router.get('/reports/crm', only(REPORTS_PAGE), pinBranch, reports.getCrm);
 
