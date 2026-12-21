@@ -296,6 +296,15 @@ function postJson(url, payload) {
  * treated as a failure, so the caller refunds the tenant's credits.
  */
 async function dispatchToProvider({ to, body, senderId }) {
+  // Gthink is the gateway once its key is set; mNotify only until then.
+  const gthink = require('./gthinkService');
+  if (await gthink.configured()) {
+    const r = await gthink.sendSms({ to, message: body });
+    if (!r.sent) return { sent: false, provider: 'gthink', reason: r.reason };
+    if (r.mode === 'test') console.log('[SMS:gthink test mode]', { to, body: body.slice(0, 80) });
+    return { sent: true, provider: 'gthink', provider_ref: r.ref ? String(r.ref) : null, mode: r.mode };
+  }
+
   const { apiKey } = await getSmsCredentials();
   if (!apiKey) {
     console.log('[SMS:stub]', { to, senderId, body: body.slice(0, 80) });
@@ -335,6 +344,11 @@ async function dispatchToProvider({ to, body, senderId }) {
  * buy. Distinct from any tenant's balance.
  */
 async function getProviderBalance() {
+  const gthink = require('./gthinkService');
+  if (await gthink.configured()) {
+    // Gthink has no balance endpoint; it reports limits by refusing (429) instead.
+    return { configured: true, provider: 'gthink', mode: gthink.modeOf(await gthink.apiKey()), balance: null };
+  }
   const { apiKey } = await getSmsCredentials();
   if (!apiKey) return { configured: false };
 
@@ -392,9 +406,11 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
 
   // Block sends when the tenant has set a custom sender ID that hasn't been
   // approved yet. An empty sender_id falls through to the platform default,
-  // which is always approved.
-  const senderIdStatus = tenant?.sms_settings?.sender_id_status || 'none';
-  const hasCustomSender = !!tenant?.sms_settings?.sender_id;
+  // which is always approved. Gthink sends under its own sender, so a
+  // business's sender ID neither applies nor holds anything up there.
+  const viaGthink = await require('./gthinkService').configured();
+  const senderIdStatus = viaGthink ? 'none' : (tenant?.sms_settings?.sender_id_status || 'none');
+  const hasCustomSender = !viaGthink && !!tenant?.sms_settings?.sender_id;
   if (hasCustomSender && senderIdStatus === 'pending') {
     await log('failed', { segments: countSegments(body), credits_used: 0, error: 'Sender ID is pending approval.' });
     return { sent: false, reason: 'sender_id_pending' };
@@ -455,7 +471,8 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
       credits_used: segments,
       provider: result.provider,
       provider_ref: result.provider_ref,
-      delivery_status: result.provider_ref ? 'pending' : null,
+      // Only mNotify reports delivery back (via its webhook).
+      delivery_status: result.provider === 'mnotify' && result.provider_ref ? 'pending' : null,
     });
     return { sent: true, segments, credits_remaining: debited.sms_credits };
   } catch (err) {

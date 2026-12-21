@@ -1186,6 +1186,9 @@ const platformSettingsSchema = new Schema({
   // mNotify account the platform buys SMS through and resells from. Treated as
   // a secret: masked on read, only overwritten when a real value is sent.
   mnotify_api_key: { type: String, default: '' },
+  // Gthink Service API key (gth_live_… or gth_test_…). Once set, every text and
+  // every email GEMS sends itself goes through Gthink. Masked like the others.
+  gthink_api_key: { type: String, default: '' },
   // Whether the demo account picker is shown on the public login page.
   // Off by default — only a platform admin should turn this on for demos.
   show_demo_accounts: { type: Boolean, default: false },

@@ -215,6 +215,7 @@ router.get('/platform/settings', authenticate, platformAdminOnly, async (req, re
   const data = settings.toJSON();
   if (data.paystack_secret_key) data.paystack_secret_key = 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢' + data.paystack_secret_key.slice(-4);
   if (data.mnotify_api_key) data.mnotify_api_key = 'MASKED' + data.mnotify_api_key.slice(-4);
+  if (data.gthink_api_key) data.gthink_api_key = 'MASKED' + data.gthink_api_key.slice(-4);
   res.json({ success: true, data });
 });
 router.put('/platform/settings', authenticate, platformAdminOnly, async (req, res) => {
@@ -226,7 +227,7 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days,
     audit_retention_days, feature_flags, marketplace_commission_pct,
-    sms_bundles, sms_sender_id, mnotify_api_key, show_demo_accounts,
+    sms_bundles, sms_sender_id, mnotify_api_key, gthink_api_key, show_demo_accounts,
   } = req.body;
   let settings = await PlatformSettings.findOne();
   if (!settings) settings = new PlatformSettings();
@@ -245,6 +246,13 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
   // Same masking rule as the Paystack secret: a masked value means "unchanged".
   if (mnotify_api_key !== undefined && !String(mnotify_api_key).startsWith('MASKED')) {
     settings.mnotify_api_key = String(mnotify_api_key).trim();
+  }
+  if (gthink_api_key !== undefined && !String(gthink_api_key).startsWith('MASKED')) {
+    const key = String(gthink_api_key).trim();
+    if (key && !/^gth_(live|test)_[A-Za-z0-9]+$/.test(key)) {
+      return res.status(400).json({ success: false, message: 'A Gthink key starts with gth_live_ or gth_test_.' });
+    }
+    settings.gthink_api_key = key;
   }
   // Only update secret key if a real value (not masked) is provided
   if (paystack_secret_key && !paystack_secret_key.startsWith('â€¢â€¢â€¢â€¢')) {
@@ -272,9 +280,11 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
   const { invalidatePaystackCredentialsCache } = require('../services/paymentService');
   invalidatePlatformSettingsCache();
   invalidatePaystackCredentialsCache();
+  require('../services/gthinkService').forgetKey();
   const data = settings.toJSON();
   if (data.paystack_secret_key) data.paystack_secret_key = 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢' + data.paystack_secret_key.slice(-4);
   if (data.mnotify_api_key) data.mnotify_api_key = 'MASKED' + data.mnotify_api_key.slice(-4);
+  if (data.gthink_api_key) data.gthink_api_key = 'MASKED' + data.gthink_api_key.slice(-4);
   res.json({ success: true, data });
 });
 
