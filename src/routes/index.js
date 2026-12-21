@@ -565,7 +565,11 @@ router.post(
 );
 
 // POS
-router.post('/pos/sale', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), async (req, res) => {
+// Custom roles reach the till through its page (or the older pos.view key);
+// without these, a cashier on a custom role could see the POS but not open a shift.
+const posSellers = authorize('business_owner', 'sales_staff', 'branch_manager', 'page:/pos', 'pos.view');
+const posShiftReaders = authorize('business_owner', 'sales_staff', 'branch_manager', 'page:/pos', 'page:/pos/shifts', 'pos.view');
+router.post('/pos/sale', authenticate, requireTenant, requireFeature('pos'), posSellers, async (req, res) => {
   const { items, payment_method, amount_tendered, customer_name, customer_phone, payment_ref } = req.body;
   if (!items?.length) return res.status(400).json({ success: false, message: 'items required.' });
   if (payment_method === 'momo' || payment_method === 'card' || payment_method === 'card_terminal') {
@@ -592,23 +596,23 @@ router.post('/pos/sale', authenticate, requireTenant, requireFeature('pos'), aut
   }
 });
 
-router.post('/pos/paystack/init', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.initPaystackPayment);
-router.post('/pos/paystack/verify', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.verifyPaystackPayment);
-router.get('/pos/paystack/pending', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.getPendingPaystackOrders);
-router.post('/pos/paystack/cancel', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.cancelPaystackPending);
-router.get('/pos/paystack/terminal', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.getVirtualTerminalInfo);
+router.post('/pos/paystack/init', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.initPaystackPayment);
+router.post('/pos/paystack/verify', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.verifyPaystackPayment);
+router.get('/pos/paystack/pending', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.getPendingPaystackOrders);
+router.post('/pos/paystack/cancel', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.cancelPaystackPending);
+router.get('/pos/paystack/terminal', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.getVirtualTerminalInfo);
 router.get('/pos/display/current', authenticate, requireTenant, requireFeature('pos'), pos.getCustomerDisplaySession);
 router.get('/pos/display/queue', authenticate, requireTenant, requireFeature('pos'), pos.getDisplayQueueSession);
-router.post('/pos/display/show', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.publishDisplayOrder);
-router.post('/pos/display/clear', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.clearDisplaySession);
-router.post('/pos/shifts/open', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.openShift);
+router.post('/pos/display/show', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.publishDisplayOrder);
+router.post('/pos/display/clear', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.clearDisplaySession);
+router.post('/pos/shifts/open', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.openShift);
 router.get('/pos/shifts/current', authenticate, requireTenant, requireFeature('pos'), pos.getCurrentShift);
-router.get('/pos/shifts', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.listShiftHistory);
-router.post('/pos/shifts/close', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.closeShift);
+router.get('/pos/shifts', authenticate, requireTenant, requireFeature('pos'), posShiftReaders, pos.listShiftHistory);
+router.post('/pos/shifts/close', authenticate, requireTenant, requireFeature('pos'), posSellers, pos.closeShift);
 router.get('/pos/shifts/:id/z-report', authenticate, requireTenant, requireFeature('pos'), pos.getZReport);
-router.get('/pos/shifts/:id', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), pos.getShiftHistoryDetail);
+router.get('/pos/shifts/:id', authenticate, requireTenant, requireFeature('pos'), posShiftReaders, pos.getShiftHistoryDetail);
 
-router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), authorize('business_owner', 'sales_staff', 'branch_manager'), async (req, res) => {
+router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), posSellers, async (req, res) => {
   const { order_number, items, reason } = req.body;
   if (!order_number) return res.status(400).json({ success: false, message: 'order_number required.' });
 
