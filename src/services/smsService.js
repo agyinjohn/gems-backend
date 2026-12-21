@@ -295,14 +295,25 @@ function postJson(url, payload) {
  * reports a send it isn't sure of: anything other than an explicit success is
  * treated as a failure, so the caller refunds the tenant's credits.
  */
-async function dispatchToProvider({ to, body, senderId }) {
+async function dispatchToProvider({ to, body, senderId, ownSender }) {
   // Gthink is the gateway once its key is set; mNotify only until then.
   const gthink = require('./gthinkService');
   if (await gthink.configured()) {
-    const r = await gthink.sendSms({ to, message: body });
+    // A business's own name when it chose one and it is approved; otherwise
+    // Gthink's sender name. If Gthink refuses the business's name, the text
+    // goes again under Gthink's rather than not at all. A bad key, the daily
+    // limit or no connection would fail either way, so those are not retried.
+    let r = await gthink.sendSms({ to, message: body, sender: ownSender || undefined });
+    let sender = ownSender || null;
+    let fellBack = false;
+    if (!r.sent && ownSender && ![0, 401, 429].includes(r.status)) {
+      console.warn('[SMS:gthink] sender name refused, sending under the Gthink name:', ownSender, r.reason);
+      r = await gthink.sendSms({ to, message: body });
+      sender = null; fellBack = true;
+    }
     if (!r.sent) return { sent: false, provider: 'gthink', reason: r.reason };
-    if (r.mode === 'test') console.log('[SMS:gthink test mode]', { to, body: body.slice(0, 80) });
-    return { sent: true, provider: 'gthink', provider_ref: r.ref ? String(r.ref) : null, mode: r.mode };
+    if (r.mode === 'test') console.log('[SMS:gthink test mode]', { to, sender, body: body.slice(0, 80) });
+    return { sent: true, provider: 'gthink', provider_ref: r.ref ? String(r.ref) : null, mode: r.mode, sender: sender || 'Gthink', fell_back: fellBack };
   }
 
   const { apiKey } = await getSmsCredentials();
@@ -311,16 +322,23 @@ async function dispatchToProvider({ to, body, senderId }) {
     return { sent: false, provider: 'mnotify', reason: 'The SMS gateway is not configured.' };
   }
 
-  const result = await postJson(
+  const quick = (sender) => postJson(
     `${MNOTIFY_BASE_URL}/sms/quick?key=${encodeURIComponent(apiKey)}`,
     {
       recipient: [formatForMnotify(to)],
-      sender: senderId,
+      sender,
       message: body,
       is_schedule: false,
       schedule_date: '',
     },
   );
+  let sender = ownSender || senderId;
+  let result = await quick(sender);
+  // 1006: the business's name is not registered there; use the platform's.
+  if (ownSender && Number(result?.code) === 1006 && senderId && senderId !== ownSender) {
+    sender = senderId;
+    result = await quick(sender);
+  }
 
   const code = Number(result?.code);
   const ok = code === 2000 || result?.status === 'success';
@@ -336,6 +354,8 @@ async function dispatchToProvider({ to, body, senderId }) {
     sent: true,
     provider: 'mnotify',
     provider_ref: result?.summary?._id || result?.summary?.message_id || result?.message_id || null,
+    sender,
+    fell_back: !!ownSender && sender !== ownSender,
   };
 }
 
@@ -404,21 +424,11 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
     return { sent: false, reason: 'sms_disabled' };
   }
 
-  // Block sends when the tenant has set a custom sender ID that hasn't been
-  // approved yet. An empty sender_id falls through to the platform default,
-  // which is always approved. Gthink sends under its own sender, so a
-  // business's sender ID neither applies nor holds anything up there.
-  const viaGthink = await require('./gthinkService').configured();
-  const senderIdStatus = viaGthink ? 'none' : (tenant?.sms_settings?.sender_id_status || 'none');
-  const hasCustomSender = !viaGthink && !!tenant?.sms_settings?.sender_id;
-  if (hasCustomSender && senderIdStatus === 'pending') {
-    await log('failed', { segments: countSegments(body), credits_used: 0, error: 'Sender ID is pending approval.' });
-    return { sent: false, reason: 'sender_id_pending' };
-  }
-  if (hasCustomSender && senderIdStatus === 'rejected') {
-    await log('failed', { segments: countSegments(body), credits_used: 0, error: 'Sender ID was rejected. Update it in Messaging settings.' });
-    return { sent: false, reason: 'sender_id_rejected' };
-  }
+  // The business's own sender name is used only when it chose to send under
+  // it and the name is approved. Otherwise — the platform's name chosen, or
+  // its own still pending or rejected — texts go under the gateway's name
+  // (Gthink's, or the platform default on mNotify) instead of being held back.
+  const ownSender = ownSenderOf(tenant);
 
   const segments = countSegments(body);
 
@@ -453,12 +463,10 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
   }
 
   const settings = await PlatformSettings.findOne().select('sms_sender_id').lean();
-  const senderId = (hasCustomSender && senderIdStatus === 'approved')
-    ? tenant.sms_settings.sender_id
-    : (settings?.sms_sender_id || 'GEMS');
+  const senderId = settings?.sms_sender_id || 'GEMS';
 
   try {
-    const result = await dispatchToProvider({ to: phone, body, senderId });
+    const result = await dispatchToProvider({ to: phone, body, senderId, ownSender });
     if (!result.sent) {
       // Nothing left the building, so give the credits back.
       await Tenant.findByIdAndUpdate(tenantId, { $inc: { sms_credits: segments } });
@@ -467,6 +475,7 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
     }
 
     await log('sent', {
+      sender: result.sender || null,
       segments,
       credits_used: segments,
       provider: result.provider,
@@ -480,6 +489,13 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
     await log('failed', { segments, credits_used: 0, error: err.message });
     return { sent: false, reason: err.message, segments };
   }
+}
+
+/** The business's own sender name, if it chose to send under it and it is approved. */
+function ownSenderOf(tenant) {
+  const s = tenant?.sms_settings || {};
+  if (s.sender_choice === 'platform') return null;
+  return s.sender_id && s.sender_id_status === 'approved' ? s.sender_id : null;
 }
 
 /** Send a templated message, skipping quietly when the tenant switched it off. */
@@ -536,5 +552,6 @@ module.exports = {
   resolveTemplate,
   sendSms,
   sendTemplated,
+  ownSenderOf,
   sendCampaign,
 };

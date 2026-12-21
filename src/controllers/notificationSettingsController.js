@@ -15,6 +15,7 @@ const summaryOn = (u) => (typeof u.daily_summary === 'boolean' ? u.daily_summary
 
 /** Could this person ever be sent this event? */
 function couldReceive(user, def, { isManager }) {
+  if (def.platformAdmin) return user.role === 'platform_admin';
   if (def.direct) return true;
   if (def.managers && isManager) return true;
   if (def.roles?.includes(user.role)) return true;
