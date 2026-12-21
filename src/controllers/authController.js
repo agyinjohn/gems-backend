@@ -1,6 +1,6 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { User, Tenant, Branch, Product } = require('../models');
+const { User, Tenant, Branch, Product, PlatformSettings } = require('../models');
 const audit = require('../utils/audit');
 
 /**
@@ -144,4 +144,10 @@ const resetPassword = async (req, res) => {
   res.json({ success: true, message: 'Password reset successfully.' });
 };
 
-module.exports = { login, getMe, changePassword, forgotPassword, resetPassword };
+// GET /api/auth/login-config  — public, no auth required
+const getLoginConfig = async (req, res) => {
+  const settings = await PlatformSettings.findOne().select('show_demo_accounts').lean();
+  res.json({ success: true, data: { show_demo_accounts: settings?.show_demo_accounts ?? false } });
+};
+
+module.exports = { login, getMe, changePassword, forgotPassword, resetPassword, getLoginConfig };
