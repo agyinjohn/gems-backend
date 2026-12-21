@@ -22,22 +22,34 @@ const { getIO, userRoom } = require('../sockets/io');
 // label/hint: what people see on their notification settings page.
 // email/sms: the default for someone who has not chosen. direct: only ever
 // sent to the people it is about. platform: GEMS pays for the text.
-// locked: channels that cannot be switched off.
+// locked: channels that cannot be switched off. personal: about the person's
+// own account, so it is sent even to someone outside any business.
+const SECURITY = { category: 'security', direct: true, personal: true, platform: true, locked: ['in_app', 'email'], email: true };
 const EVENTS = {
   // Sales
   online_order_paid:        { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/orders'],
     label: 'Online order paid', hint: 'A customer paid for an order on your online store.', email: false },
   service_request_received: { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/service-requests'],
     label: 'Service request received', hint: 'Someone asked for a service through your public page.', email: true },
+  pos_refund:               { category: 'sales', roles: ['business_owner', 'branch_manager'], pages: ['/pos/shifts'],
+    label: 'Refund at the till', hint: 'A cashier refunded all or part of a sale.', email: false },
+  cash_short:               { category: 'sales', roles: ['business_owner', 'branch_manager'], pages: ['/pos/shifts'],
+    label: 'Cash over or short at close', hint: 'A shift closed with a different amount of cash than expected.', email: true },
+  review_posted:            { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/reviews'],
+    label: 'New product review', hint: 'A customer reviewed something they bought online.', email: false },
   // Stock
   low_stock:                { category: 'stock', roles: ['business_owner', 'branch_manager', 'warehouse_staff', 'procurement_officer'], pages: ['/inventory', '/procurement'],
     label: 'Low or out of stock', hint: 'Products at or below their reorder level, at most once an hour.', email: false },
+  stock_transfer_in:        { category: 'stock', roles: ['branch_manager', 'warehouse_staff'], pages: ['/inventory'],
+    label: 'Stock sent to your branch', hint: 'Another branch transferred stock to yours.', email: false },
   po_submitted:             { category: 'procurement', roles: ['business_owner', 'accountant'],
     label: 'Purchase order to approve', hint: 'A purchase order was sent for approval.', email: true },
   po_approved:              { category: 'procurement', direct: true,
     label: 'Your purchase order was approved', hint: 'A purchase order you raised was approved.', email: true },
   po_cancelled:             { category: 'procurement', direct: true,
     label: 'Your purchase order was cancelled', hint: 'A purchase order you raised was cancelled.', email: true },
+  po_received:              { category: 'procurement', direct: true, roles: ['accountant'],
+    label: 'Goods received', hint: 'Goods arrived against a purchase order you raised, or one waiting to be paid.', email: false },
   // People
   leave_requested:          { category: 'hr', roles: ['business_owner', 'hr_manager', 'branch_manager'], managers: true,
     label: 'Leave request to review', hint: 'Someone asked for time off.', email: true },
@@ -47,11 +59,31 @@ const EVENTS = {
     label: 'Payroll to approve', hint: 'A payroll run was sent for approval.', email: true },
   payslip_ready:            { category: 'hr', direct: true,
     label: 'Your payslip is ready', hint: 'Payroll including you was approved.', email: true },
+  appraisal_ready:          { category: 'hr', direct: true,
+    label: 'Your appraisal is ready', hint: 'A performance appraisal about you was completed.', email: true },
   // Work
   task_assigned:            { category: 'work', direct: true,
     label: 'Task assigned to you', hint: 'Someone gave you a task.', email: false },
   task_completed:           { category: 'work', direct: true,
     label: 'A task you gave is done', hint: 'Someone finished a task you assigned.', email: false },
+  // Projects and contracts
+  project_report:           { category: 'projects', roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
+    label: 'Project report submitted', hint: 'A project lead sent in a progress report.', email: true },
+  report_comment:           { category: 'projects', direct: true,
+    label: 'Reply to your report', hint: 'Someone commented on a project report you wrote.', email: false },
+  client_message:           { category: 'projects', direct: true, roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
+    label: 'Message from a client', hint: 'A client wrote to you through their project page.', email: true },
+  contract_ending:          { category: 'projects', roles: ['business_owner', 'branch_manager', 'accountant'], pages: ['/contracts'],
+    label: 'Contract ending soon', hint: 'An active contract ends within 30 days.', email: true },
+  // Money
+  invoice_overdue:          { category: 'finance', roles: ['business_owner', 'accountant'], pages: ['/accounting/invoices', '/accounting/ar'],
+    label: 'Invoices overdue', hint: 'Customer invoices passed their due date unpaid. Checked once a day.', email: true },
+  sms_credits_low:          { category: 'finance', roles: ['business_owner'],
+    label: 'SMS credits running low', hint: 'Your text message balance fell below your alert level.', email: true },
+  // Your account
+  password_changed:         { ...SECURITY, label: 'Password changed', hint: 'Your password was changed or reset.' },
+  two_factor_changed:       { ...SECURITY, label: 'Two-factor sign-in changed', hint: 'Two-factor sign-in was turned on or off.' },
+  account_locked:           { ...SECURITY, label: 'Account locked', hint: 'Too many wrong sign-in attempts locked your account for a while.' },
   // Billing: the owner always hears in the app and by email.
   subscription_trial_ending:   { category: 'billing', roles: ['business_owner'], platform: true, locked: ['in_app', 'email'],
     label: 'Free trial ending', hint: 'Your trial ends within a day.', email: true, sms: true },
@@ -77,6 +109,7 @@ function channelsFor(user, event) {
   return out;
 }
 
+const money = (n) => `GHS ${Number(n || 0).toLocaleString('en-GH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const ids = (list) => [...new Set((list || []).filter(Boolean).map(String))];
 
 /** Users whose role or custom-role pages let them act on this event, in this branch. */
@@ -114,7 +147,7 @@ async function notify(event, p) {
   try {
     const def = EVENTS[event];
     if (!def) throw new Error(`Unknown notification event: ${event}`);
-    if (!p.tenantId || !p.title) return 0;
+    if ((!p.tenantId && !def.personal) || !p.title) return 0;
 
     let direct = ids(p.users);
     const employeeIds = ids(p.employees);
@@ -127,13 +160,13 @@ async function notify(event, p) {
     const recipients = ids([...direct, ...audience]).filter((id) => id !== actorId);
     if (!recipients.length) return 0;
 
-    const people = await User.find({ _id: { $in: recipients }, tenant_id: p.tenantId, is_active: true })
+    const people = await User.find({ _id: { $in: recipients }, tenant_id: p.tenantId || null, is_active: true })
       .select('name email notify_prefs notify_phone').lean();
     const wants = people.map((u) => ({ u, ch: channelsFor(u, event) }));
 
     const inApp = wants.filter((w) => w.ch.in_app).map((w) => w.u._id);
     const docs = inApp.length ? await Notification.insertMany(inApp.map((userId) => ({
-      tenant_id: p.tenantId,
+      tenant_id: p.tenantId || undefined,
       user_id: userId,
       branch_id: p.branchId || undefined,
       event,
@@ -187,7 +220,7 @@ async function sendOutside(event, def, p, wants) {
   const bySms = wants.filter((w) => w.ch.sms);
   if (!byEmail.length && !bySms.length) return;
 
-  const tenant = await Tenant.findById(p.tenantId).select('business_name phone staff_sms_alerts').lean();
+  const tenant = p.tenantId ? await Tenant.findById(p.tenantId).select('business_name phone staff_sms_alerts').lean() : null;
   const jobs = [];
 
   if (byEmail.length) {
@@ -203,7 +236,7 @@ async function sendOutside(event, def, p, wants) {
     const phones = await phonesFor(p.tenantId, bySms.map((w) => w.u));
     for (const { u } of bySms) {
       let to = phones[String(u._id)];
-      if (!to && def.platform) to = tenant?.phone;   // the business's own number, for billing
+      if (!to && def.category === 'billing') to = tenant?.phone;   // the business's own number, for billing
       if (!to) continue;
       const body = smsBody(p.title, p.message);
       jobs.push(def.platform
@@ -231,4 +264,4 @@ async function phonesFor(tenantId, users) {
 /** Fire and forget, for use after the response has been sent. */
 const notifyLater = (event, p) => { notify(event, p).catch(() => {}); };
 
-module.exports = { notify, notifyLater, EVENTS, CHANNELS, audienceFor, channelsFor, staffEmail, smsBody };
+module.exports = { notify, notifyLater, money, EVENTS, CHANNELS, audienceFor, channelsFor, staffEmail, smsBody };

@@ -427,20 +427,13 @@ async function sendSms({ tenantId, to, body, templateKey, source, userId, campai
   if (debited.sms_credits <= lowAt && alertCooldownPassed) {
     // Fire-and-forget — never block the send on this.
     Tenant.findByIdAndUpdate(tenantId, { 'sms_settings.low_balance_alerted_at': new Date() }).catch(() => {});
-    // Notify the business owner via email if configured.
-    const { User } = require('../models');
-    User.findOne({ tenant_id: tenantId, role: 'business_owner' }).select('email name').lean()
-      .then(owner => {
-        if (!owner?.email) return;
-        const { sendEmail } = require('./emailService');
-        sendEmail({
-          tenantId,
-          to: owner.email,
-          subject: 'SMS credits running low',
-          body: `Hi ${owner.name || 'there'},\n\nYour SMS credit balance has dropped to ${debited.sms_credits} credits — below your alert threshold of ${lowAt}.\n\nTop up on the Messaging page to keep customer notifications going out.\n\nGEMS`,
-          source: 'low_balance_alert',
-        }).catch(() => {});
-      }).catch(() => {});
+    // Tell the owner, in the app and by email from GEMS (their own mailbox may not be set up).
+    require('./staffNotifyService').notifyLater('sms_credits_low', {
+      tenantId,
+      title: `SMS credits low: ${debited.sms_credits} left`,
+      message: `Your balance is below your alert level of ${lowAt}. Top up on the Messaging page to keep texts going out.`,
+      link: '/sms',
+    });
   }
 
   const settings = await PlatformSettings.findOne().select('sms_sender_id').lean();

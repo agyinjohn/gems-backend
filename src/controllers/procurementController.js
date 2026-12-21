@@ -126,6 +126,20 @@ const receiveGoods = async (req, res) => {
   try {
     await procurement.receiveGoods(req.tenant_id, req.user._id, req.params.id, req.body.items);
     res.json({ success: true, message: 'Goods received.' });
+    const { PurchaseOrder } = require('../models');
+    const po = await PurchaseOrder.findOne({ _id: req.params.id, tenant_id: req.tenant_id }).select('po_number status created_by branch_id total_cost amount_paid').lean();
+    if (po) {
+      const owed = Math.max(0, (po.total_cost || 0) - (po.amount_paid || 0));
+      notifyLater('po_received', {
+        tenantId: req.tenant_id,
+        branchId: po.branch_id,
+        users: [po.created_by],
+        actor: req.user,
+        title: `Goods received for ${po.po_number}`,
+        message: `${po.status === 'completed' ? 'Everything has arrived' : 'Part of the order has arrived'}, checked in by ${req.user.name}.${owed ? ` ${money(owed)} is still to pay.` : ''}`,
+        link: '/procurement',
+      });
+    }
   } catch (err) { handleError(res, err); }
 };
 
