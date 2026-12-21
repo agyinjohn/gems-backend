@@ -1,6 +1,7 @@
 const { Product, StockMovement, Order, PosShift } = require('../models');
 const logPayment = require('../utils/paymentLog');
 const accounting = require('./accountingService');
+const { costOfItems } = require('./costOfSales');
 const { sendOrderConfirmation } = require('./notificationService');
 const { verifyPaystackTransaction } = require('./paymentService');
 const { clearCustomerDisplayByOrderId, setPaidDisplayFlash } = require('./posDisplayService');
@@ -63,7 +64,6 @@ async function completePosSale({
   subaccount_code = null,
 }) {
   let subtotal = 0;
-  let cogsTotal = 0;
   const enrichedItems = [];
 
   // Fetch tenant tax rate
@@ -93,7 +93,6 @@ async function completePosSale({
     const { unit_price } = resolveUnitPrice({ product: p, proposed: item.unit_price });
     const total = Math.round(unit_price * item.quantity * 100) / 100;
     subtotal += total;
-    cogsTotal += (p.cost_price || 0) * item.quantity;
     enrichedItems.push({ product_id: p._id, product_name: p.name, quantity: item.quantity, unit_price, total, item_type: p.item_type || 'product' });
   }
 
@@ -172,6 +171,7 @@ async function completePosSale({
     recorded_by: userId,
   });
 
+  const { total: cogsTotal } = await costOfItems(tenantId, enrichedItems);
   const posHasProduct = enrichedItems.some((i) => i.item_type !== 'service');
   const posHasService = enrichedItems.some((i) => i.item_type === 'service');
   const posRevenueAccountCode = posHasProduct ? '4001' : posHasService ? '4010' : '4001';

@@ -70,6 +70,7 @@ const tenant = require('../controllers/tenantController');
 const branch = require('../controllers/branchController');
 const logPayment = require('../utils/paymentLog');
 const accounting = require('../services/accountingService');
+const { costOfItems } = require('../services/costOfSales');
 const audit = require('../utils/audit');
 const { adjustBranchStock, setBranchStock, branchQty } = require('../utils/branchStock');
 const pos = require('../controllers/posController');
@@ -668,9 +669,9 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
     if (!p) return res.status(400).json({ success: false, message: 'Product not found.' });
 
     const lineTotal = orderItem.unit_price * qty;
-    const lineCogs = (p.cost_price || 0) * qty;
+    // Services cost nothing and bundles cost their parts, as on the sale.
+    refundCogs += (await costOfItems(req.tenant_id, [{ product_id: p._id, quantity: qty, item_type: orderItem.item_type }])).total;
     refundSubtotal += lineTotal;
-    refundCogs += lineCogs;
     orderItem.refunded_qty = (orderItem.refunded_qty || 0) + qty;
     refundedItems.push({ product_id: p._id, product_name: orderItem.product_name, quantity: qty, amount: lineTotal });
 
@@ -790,7 +791,8 @@ router.patch('/orders/:id/pay', authenticate, requireTenant, authorize('business
   const hasService = order.items.some((i) => i.item_type === 'service');
   const revenueAccountCode = hasProduct ? '4001' : hasService ? '4010' : '4001';
   await logPayment({ tenant_id: req.tenant_id, source: 'internal_order', reference: order.order_number, amount: order.total, method: payment_method || 'cash', status: 'success', payer_name: order.customer_name, payer_email: order.customer_email, description: `Payment collected for order ${order.order_number}`, source_id: order._id, recorded_by: req.user._id });
-  await accounting.postSaleEntry({ tenantId: req.tenant_id, amount: order.total, cogsAmount: order.subtotal, taxAmount: order.tax_amount || 0, reference: order.order_number, date: new Date(), sourceId: order._id, createdBy: req.user._id, revenueAccountCode }).catch(() => {});
+  const { total: cogs } = await costOfItems(req.tenant_id, order.items);
+  await accounting.postSaleEntry({ tenantId: req.tenant_id, amount: order.total, cogsAmount: cogs, taxAmount: order.tax_amount || 0, reference: order.order_number, date: new Date(), sourceId: order._id, createdBy: req.user._id, revenueAccountCode }).catch(() => {});
   res.json({ success: true, message: 'Order marked as paid.', data: order });
 });
 
