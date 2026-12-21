@@ -1400,6 +1400,7 @@ const invoiceSchema = new Schema({
   amount_due:     { type: Number, default: 0 },
   payments:       [invoicePaymentSchema],
   status:         { type: String, enum: ['draft','sent','partially_paid','paid','overdue','void'], default: 'draft' },
+  overdue_alerted: { type: Boolean, default: false, select: false },   // staff told it is overdue
   notes:          String,
   order_id:       { type: Schema.Types.ObjectId, ref: 'Order' },
   project_id:     { type: Schema.Types.ObjectId, ref: 'Project' },
@@ -2315,6 +2316,7 @@ const contractSchema = new Schema({
   signed_date:     Date,
   start_date:      Date,
   end_date:        Date,
+  ending_alerted_for: { type: Date, select: false },   // the end date staff were warned about
   // Retainer / recurring contracts: when the contract rolls over and whether
   // it does so automatically. Ignored for one-off engagements.
   renewal_date:    Date,

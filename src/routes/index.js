@@ -84,7 +84,7 @@ const {
   Customer, Lead, ContactHistory, Order, Coupon, Notification,
 } = require('../models');
 const mongoose = require('mongoose');
-const { notifyLater } = require('../services/staffNotifyService');
+const { notifyLater, money } = require('../services/staffNotifyService');
 
 // AUTH
 router.post('/auth/login', limits.login, auth.login);
@@ -476,6 +476,14 @@ router.post('/inventory/transfer', authenticate, requireTenant, authorize('busin
     { ref, product_id: source._id, qty, from: fromBranch.name, to: toBranch.name },
   );
   res.json({ success: true, message: `${qty} ${source.unit} transferred.`, data: { reference: ref } });
+  notifyLater('stock_transfer_in', {
+    tenantId: req.tenant_id,
+    branchId: toBranch._id,
+    actor: req.user,
+    title: `${qty} ${source.unit || 'units'} of ${source.name} on the way from ${fromBranch.name}`,
+    message: `${req.user.name} moved it to ${toBranch.name}.${notes ? ` Note: ${notes}` : ''}`,
+    link: '/inventory',
+  });
 });
 
 router.post('/inventory/reconcile', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), async (req, res) => {
@@ -707,6 +715,14 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
     success: true,
     message: fullyRefunded ? 'Sale fully refunded.' : 'Partial refund processed.',
     data: { order_number: order.order_number, refund_amount: refundSubtotal, refunded_items: refundedItems, payment_status: order.payment_status },
+  });
+  notifyLater('pos_refund', {
+    tenantId: req.tenant_id,
+    branchId: order.branch_id,
+    actor: req.user,
+    title: `Refund of ${money(refundSubtotal)} on ${order.order_number}`,
+    message: `${req.user.name} refunded ${fullyRefunded ? 'the whole sale' : 'part of the sale'}${reason ? `. Reason: ${reason}` : ''}.`,
+    link: '/pos/shifts',
   });
 });
 
@@ -1903,6 +1919,14 @@ router.put('/appraisals/:id', authenticate, requireTenant, requireModule('hr'), 
 router.patch('/appraisals/:id/submit', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
   const data = await hrService.submitAppraisal(req.tenant_id, req.params.id);
   res.json({ success: true, data });
+  notifyLater('appraisal_ready', {
+    tenantId: req.tenant_id,
+    employees: [data.employee_id?._id || data.employee_id],
+    actor: req.user,
+    title: 'Your appraisal is ready',
+    message: `${req.user.name} completed your performance appraisal. You can read it in My Portal.`,
+    link: '/ess',
+  });
 });
 router.delete('/appraisals/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
   await hrService.deleteAppraisal(req.tenant_id, req.params.id);

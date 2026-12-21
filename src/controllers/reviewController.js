@@ -133,6 +133,13 @@ const createReview = async (req, res) => {
 
   const totals = await reviews.recomputeRating({ tenantId: shop._id, productId: product._id });
   res.status(201).json({ success: true, message: 'Thank you — your review is up.', data: totals });
+  const text = String(req.body.body || '').trim();
+  require('../services/staffNotifyService').notifyLater('review_posted', {
+    tenantId: shop._id,
+    title: `${rating}-star review of ${product.name}`,
+    message: `${String(name).trim().slice(0, 80)}${text ? `: "${text.length > 160 ? `${text.slice(0, 157)}...` : text}"` : ' left a rating.'}`,
+    link: '/reviews',
+  });
 };
 
 /* ── The customer's own ───────────────────────────────────────────────────── */

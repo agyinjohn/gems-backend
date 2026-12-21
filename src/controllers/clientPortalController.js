@@ -134,6 +134,15 @@ const postMessage = async (req, res) => {
   });
 
   res.status(201).json({ success: true, data: shapeMessage(message) });
+  // The project lead, and the managers of its branch.
+  require('../services/staffNotifyService').notifyLater('client_message', {
+    tenantId: project.tenant_id,
+    branchId: project.branch_id,
+    employees: [project.manager_id],
+    title: `Message from ${project.customer_name || 'your client'} on ${project.code}`,
+    message: body.length > 200 ? `${body.slice(0, 197)}...` : body,
+    link: `/projects/${project._id}`,
+  });
 };
 
 module.exports = {

@@ -8,6 +8,7 @@ const projectService = require('../services/projectService');
 const forecastService = require('../services/projectForecastService');
 const eotService = require('../services/projectEotService');
 const notify = require('../services/notificationService');
+const { notifyLater } = require('../services/staffNotifyService');
 const types = require('../config/projectTypes');
 const tracking = require('../services/trackingService');
 
@@ -930,6 +931,15 @@ const createReport = async (req, res) => {
     author_name: req.user.name,
   });
   res.status(201).json({ success: true, data: withId(report.toObject()) });
+  const HEALTH = { on_track: 'On track', at_risk: 'At risk', off_track: 'Off track' };
+  notifyLater('project_report', {
+    tenantId: req.tenant_id,
+    branchId: project.branch_id,
+    actor: req.user,
+    title: `${project.code} report: ${title}`,
+    message: [`${HEALTH[report.health]}`, progress !== undefined ? `${progress}% done` : null, `from ${req.user.name}`].filter(Boolean).join(' · '),
+    link: `/projects/${project._id}`,
+  });
   await audit(req, 'PROJECT_REPORT', 'projects', `${req.user.name} submitted a report on ${project.code}: ${title}`, { code: project.code });
 };
 
@@ -999,6 +1009,14 @@ const commentOnReport = async (req, res) => {
   doc.comments.push({ body, author_id: req.user._id, author_name: req.user.name });
   await doc.save();
   res.status(201).json({ success: true, data: withId(doc.toObject()) });
+  notifyLater('report_comment', {
+    tenantId: req.tenant_id,
+    users: [doc.author_id],
+    actor: req.user,
+    title: `${req.user.name} replied to your report "${doc.title}"`,
+    message: body.length > 200 ? `${body.slice(0, 197)}...` : body,
+    link: `/projects/${project._id}`,
+  });
 };
 
 const removeReport = async (req, res) => {

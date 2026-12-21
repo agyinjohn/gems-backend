@@ -1,4 +1,8 @@
 const { PosShift, Order, Tenant } = require('../models');
+const { notifyLater, money } = require('../services/staffNotifyService');
+
+// Differences smaller than this at close are loose change, not news.
+const CASH_ALERT_AT = 1;
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const { getOpenShift, fulfillPosPaystackOrder, requireOpenShift } = require('../services/posService');
 const { buildZReport, listShifts, getShiftDetail } = require('../services/posShiftService');
@@ -85,6 +89,17 @@ const closeShift = async (req, res) => {
       z_report: buildZReport(shift),
     },
   });
+  if (Math.abs(shift.cash_variance) >= CASH_ALERT_AT) {
+    const short = shift.cash_variance < 0;
+    notifyLater('cash_short', {
+      tenantId: req.tenant_id,
+      branchId: shift.branch_id,
+      actor: req.user,
+      title: `Cash ${short ? 'short' : 'over'} by ${money(Math.abs(shift.cash_variance))}`,
+      message: `${shift.cashier_name || req.user.name}'s shift closed with ${money(actual_cash)} counted against ${money(expected)} expected.${shift.notes ? ` Note: ${shift.notes}` : ''}`,
+      link: '/pos/shifts',
+    });
+  }
 };
 
 const listShiftHistory = async (req, res) => {

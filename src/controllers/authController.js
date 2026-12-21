@@ -62,6 +62,20 @@ const LOCK_AFTER = 5;
 const LOCK_MINUTES = 15;
 // Compared against when the email is unknown, so "no such user" takes as long
 // as "wrong password" and cannot be told apart by timing.
+/**
+ * Tell someone about a change to their own sign-in, in the app and by email.
+ * Always ends with what to do if it was not them.
+ */
+function securityAlert(event, user, title, message) {
+  require('../services/staffNotifyService').notifyLater(event, {
+    tenantId: user.tenant_id,
+    users: [user._id],
+    title,
+    message: `${message} If this was not you, reset your password now and tell your administrator.`,
+    link: '/account/security',
+  });
+}
+
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
 const minutesLeft = (until) => Math.max(1, Math.ceil((new Date(until).getTime() - Date.now()) / 60000));
@@ -75,6 +89,8 @@ async function recordFailure(req, user, what = 'password') {
   if (updated && updated.failed_login_attempts >= LOCK_AFTER) {
     await User.updateOne({ _id: user._id }, { $set: { locked_until: new Date(Date.now() + LOCK_MINUTES * 60000), failed_login_attempts: 0 } });
     locked = true;
+    securityAlert('account_locked', user, 'Your account was locked',
+      `Someone entered a wrong ${what} ${LOCK_AFTER} times, so sign-in is paused for ${LOCK_MINUTES} minutes.`);
   }
   req.user = user; req.tenant_id = user.tenant_id;
   await audit(req, 'LOGIN_FAILED', 'auth', `Wrong ${what} for ${user.email}${locked ? ' — account locked' : ''}`, { email: user.email }, 'failed');
@@ -364,6 +380,8 @@ const enableTwoFactor = async (req, res) => {
   if (method !== 'totp') unset.twofa_secret = '';
   if (method !== 'sms') unset.twofa_phone = '';
   await User.updateOne({ _id: user._id }, { $set: set, $unset: unset });
+  securityAlert('two_factor_changed', user, 'Two-factor sign-in was turned on',
+    `Your account now asks for a code by ${METHOD_LABEL[method]} after your password.`);
   await audit(req, 'TWO_FACTOR_ON', 'auth', `${req.user.name} turned on two-factor sign-in (${METHOD_LABEL[method]})`, { method });
   res.json({ success: true, message: 'Two-factor sign-in is on.', data: { method, recovery_codes: codes } });
 };
@@ -400,6 +418,8 @@ const disableTwoFactor = async (req, res) => {
     $set: { twofa_enabled: false, twofa_recovery: [], twofa_method: 'totp' },
     $unset: { twofa_secret: '', twofa_pending_secret: '', twofa_phone: '', twofa_pending_method: '', twofa_pending_phone: '', twofa_otp_hash: '', twofa_otp_expires: '' },
   });
+  securityAlert('two_factor_changed', user, 'Two-factor sign-in was turned off',
+    'Your account now signs in with a password alone.');
   await audit(req, 'TWO_FACTOR_OFF', 'auth', `${req.user.name} turned off two-factor sign-in`);
   res.json({ success: true, message: 'Two-factor sign-in is off.' });
 };
@@ -472,6 +492,7 @@ const changePassword = async (req, res) => {
   user.password_hash = await bcrypt.hash(new_password, 10);
   user.token_version = (user.token_version || 0) + 1;
   await user.save();
+  securityAlert('password_changed', user, 'Your password was changed', 'You were signed out on your other devices.');
   await audit(req, 'CHANGE_PASSWORD', 'auth', `${req.user.name} changed their password`);
   res.json({ success: true, message: 'Password changed successfully.' });
 };
@@ -543,6 +564,7 @@ const resetPassword = async (req, res) => {
   user.reset_attempts = 0;
   await user.save();
   req.user = user; req.tenant_id = user.tenant_id;
+  securityAlert('password_changed', user, 'Your password was reset', 'It was reset with a code sent to your email. You were signed out on your other devices.');
   await audit(req, 'RESET_PASSWORD', 'auth', `${user.name} reset their password`);
   res.json({ success: true, message: 'Password reset successfully.' });
 };
