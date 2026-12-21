@@ -17,7 +17,7 @@ const PAGES_V2 = 'pages.v2';
 
 const RULES = [
   // ── Open to every signed-in user ─────────────────────────────────────────
-  { prefixes: ['/auth', '/tasks', '/notifications', '/my-tenant', '/plan-prices', '/chat', '/marketplace', '/billing/status'], open: true },
+  { prefixes: ['/auth', '/tasks', '/todos', '/notifications', '/my-tenant', '/plan-prices', '/chat', '/marketplace', '/billing/status'], open: true },
   // Pick-lists other screens need to render.
   { prefixes: ['/branches', '/departments', '/categories', '/locations'], openRead: true },
   { prefixes: ['/branches'], pages: ['/branches'], legacy: ['branches.manage'] },
@@ -29,6 +29,7 @@ const RULES = [
     pages: ['/orders', '/service-requests', '/reviews', '/store-settings'], readPages: ['/pos', '/crm', '/daily-sales', '/jobs'], legacy: ['orders.view'], action: 'orders.manage' },
   { prefixes: ['/daily-sales', '/reports'], pages: ['/reports', '/daily-sales'], legacy: ['reports.view'] },
   { prefixes: ['/dashboard'], pages: ['/dashboard'], legacy: ['dashboard.view'] },
+  { prefixes: ['/insights'], pages: ['/insights'], legacy: ['reports.view'] },
 
   // ── Stock ────────────────────────────────────────────────────────────────
   { prefixes: ['/products', '/product-info', '/stock-movements', '/inventory', '/categories', '/locations', '/asset-categories', '/assets'],
@@ -50,7 +51,7 @@ const RULES = [
   { prefixes: ['/ess'], pages: ['/ess'], legacy: ['ess.view'] },
 
   // ── Money ────────────────────────────────────────────────────────────────
-  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds'],
+  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds', '/money'],
     pages: ['/accounting/*', '/payment-logs', '/refunds', '/approvals'], readPages: ['/orders', '/projects', '/contracts'], legacy: ['accounting.view'], action: 'accounting.manage' },
   { prefixes: ['/payouts', '/payout-methods', '/paystack'], pages: ['/payouts'] },
 

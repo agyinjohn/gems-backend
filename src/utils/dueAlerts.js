@@ -1,13 +1,13 @@
 /**
- * Daily checks for things that fall due: customer invoices gone overdue, and
- * contracts about to end. Each is told once — an invoice when it first goes
+ * Daily checks for things that fall due: customer invoices gone overdue,
+ * contracts about to end, and shared todos past their due date. Each is told once — an invoice when it first goes
  * overdue, a contract once per end date (moving the date re-arms it). Overdue
  * invoices are grouped into one notification per branch.
  *
  * Runs a few minutes after start and then every 6 hours; the flags make extra
  * runs harmless.
  */
-const { Invoice, Contract } = require('../models');
+const { Invoice, Contract, Todo } = require('../models');
 const { notify, money } = require('../services/staffNotifyService');
 
 const MS_DAY = 24 * 60 * 60 * 1000;
@@ -72,10 +72,33 @@ async function endingContracts(now) {
   return sent;
 }
 
+/** Shared todos past their due day and not done: the people who can see them hear once. */
+async function overdueTodos(now) {
+  const today = new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const late = await Todo.find({
+    status: { $ne: 'done' },
+    due_date: { $ne: null, $lt: today },
+    'viewers.0': { $exists: true },
+    overdue_alerted: { $ne: true },
+  }).select('+overdue_alerted tenant_id owner_id owner_name title due_date viewers').lean();
+  for (const t of late) {
+    await notify('todo_overdue', {
+      tenantId: t.tenant_id,
+      users: t.viewers,
+      title: `${t.owner_name || 'A colleague'}'s todo is overdue: ${t.title}`,
+      message: `It was due ${day(t.due_date)} and is not done yet.`,
+      link: '/tasks?view=shared',
+    });
+  }
+  if (late.length) await Todo.updateMany({ _id: { $in: late.map((t) => t._id) } }, { $set: { overdue_alerted: true } });
+  return late.length;
+}
+
 async function runDueAlerts(now = new Date()) {
   const invoices = await overdueInvoices(now);
   const contracts = await endingContracts(now);
-  return { invoices, contracts };
+  const todos = await overdueTodos(now);
+  return { invoices, contracts, todos };
 }
 
 const startDueAlerts = () => {

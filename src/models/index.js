@@ -299,6 +299,10 @@ const userSchema = new Schema({
   // null = the default for their role (on for owners and branch managers).
   daily_summary:        { type: Boolean, default: null },
   last_summary_on:      { type: String, default: '' },   // YYYY-MM-DD of the last one sent
+  // Who sees a new todo unless the person changes it for that todo: their
+  // supervisor (when on) and the people listed here.
+  todo_share_supervisor: { type: Boolean, default: true },
+  todo_default_viewers:  [{ type: Schema.Types.ObjectId, ref: 'User' }],
 }, { timestamps: true, minimize: false });
 userSchema.index({ tenant_id: 1, email: 1 });
 
@@ -793,7 +797,7 @@ const journalEntrySchema = new Schema({
   description:  { type: String, required: true },
   total_debit:  { type: Number, default: 0 },
   total_credit: { type: Number, default: 0 },
-  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill'], default: 'manual' },
+  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill','receipt'], default: 'manual' },
   source_id:    Schema.Types.ObjectId,
   entry_date:   { type: Date, default: Date.now },
   lines:        [journalLineSchema],
@@ -826,7 +830,34 @@ const expenseSchema = new Schema({
   project_id:   { type: Schema.Types.ObjectId, ref: 'Project' },
   journal_entry_id:  { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   created_by:        { type: Schema.Types.ObjectId, ref: 'User' },
+  method:            { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'] },
+  approved_by:       { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
+
+// EXPENSE REQUEST — an expense a manager recorded, waiting for the owner or
+// accountant. It only becomes an Expense (and so reaches reports, the
+// dashboard and the ledger) once approved, so nothing that totals expenses
+// has to know about pending ones.
+const expenseRequestSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:    { type: Schema.Types.ObjectId, ref: 'Branch' },
+  title:        { type: String, required: true, maxlength: 200 },
+  category:     { type: String, default: 'other' },
+  amount:       { type: Number, required: true },
+  description:  { type: String, maxlength: 2000 },
+  expense_date: { type: Date, default: Date.now },
+  method:       { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'], default: 'cash' },
+  receipt:      { file: String, mime_type: String, name: String },
+  status:       { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+  created_by:   { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  created_by_name: String,
+  reviewed_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+  reviewed_by_name: String,
+  reviewed_at:  Date,
+  review_note:  { type: String, maxlength: 500 },
+  expense_id:   { type: Schema.Types.ObjectId, ref: 'Expense' },
+}, { timestamps: true });
+expenseRequestSchema.index({ tenant_id: 1, status: 1, createdAt: -1 });
 
 // DEPARTMENT
 const departmentSchema = new Schema({
@@ -1134,17 +1165,29 @@ billingTransactionSchema.index({ tenant_id: 1, createdAt: -1 });
 // PAYMENT LOG
 const paymentLogSchema = new Schema({
   tenant_id:      { type: Schema.Types.ObjectId, ref: 'Tenant' },
-  source:         { type: String, enum: ['storefront','pos','internal_order','purchase_order','payroll'], required: true },
+  // 'received' = money taken by hand outside the till or store (a service
+  // paid in cash, a deposit), recorded on the Payments page.
+  source:         { type: String, enum: ['storefront','pos','internal_order','purchase_order','payroll','received'], required: true },
   reference:      { type: String, required: true },
   amount:         { type: Number, required: true },
   currency:       { type: String, default: 'GHS' },
-  method:         { type: String, enum: ['paystack','cash','mobile_money','bank_transfer','card','manual'], default: 'manual' },
-  status:         { type: String, enum: ['success','failed','pending','refunded'], default: 'success' },
+  method:         { type: String, enum: ['paystack','cash','mobile_money','bank_transfer','card','cheque','manual'], default: 'manual' },
+  status:         { type: String, enum: ['success','failed','pending','refunded','voided'], default: 'success' },
   payer_name:     String,
   payer_email:    String,
   description:    String,
   source_id:      { type: Schema.Types.ObjectId },  // order_id, po_id, payroll_id etc
   recorded_by:    { type: Schema.Types.ObjectId, ref: 'User' },
+  // Hand-recorded money ('received') only:
+  branch_id:      { type: Schema.Types.ObjectId, ref: 'Branch' },
+  kind:           { type: String, enum: ['sale', 'service', 'deposit', 'other'] },
+  payer_phone:    String,
+  received_at:    Date,
+  recorded_by_name: String,
+  journal_entry_id: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  voided_at:      Date,
+  voided_by:      { type: Schema.Types.ObjectId, ref: 'User' },
+  void_reason:    String,
 }, { timestamps: true });
 paymentLogSchema.index({ tenant_id: 1, createdAt: -1 });
 paymentLogSchema.index({ reference: 1 });
@@ -1960,6 +2003,33 @@ const workTaskSchema = new Schema({
 workTaskSchema.index({ tenant_id: 1, assignee_id: 1, due_date: 1 });
 workTaskSchema.index({ tenant_id: 1, status: 1, due_date: 1 });
 
+// A person's own todo. Owned by a login (owners often have no staff record),
+// seen by the people they chose — their supervisor unless they untick them —
+// who may read it and comment, never change it.
+const todoSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  owner_id:     { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  owner_name:   String,
+  title:        { type: String, required: true, trim: true, maxlength: 200 },
+  notes:        { type: String, maxlength: 4000, default: '' },
+  // Optional; held as midnight UTC of the calendar day, like tasks.
+  due_date:     { type: Date, default: null },
+  priority:     { type: String, enum: ['low', 'normal', 'high'], default: 'normal' },
+  status:       { type: String, enum: ['todo', 'in_progress', 'done'], default: 'todo' },
+  completed_at: Date,
+  viewers:      [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  comments: [{
+    body:        { type: String, required: true, maxlength: 2000 },
+    author_id:   { type: Schema.Types.ObjectId, ref: 'User' },
+    author_name: String,
+    created_at:  { type: Date, default: Date.now },
+  }],
+  // Viewers are told once when it goes overdue; moving the date re-arms it.
+  overdue_alerted: { type: Boolean, default: false, select: false },
+}, { timestamps: true });
+todoSchema.index({ tenant_id: 1, owner_id: 1, status: 1, due_date: 1 });
+todoSchema.index({ tenant_id: 1, viewers: 1, status: 1 });
+
 // A periodic status report written by the project lead (or a manager).
 const projectReportSchema = new Schema({
   tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -2349,7 +2419,7 @@ const allSchemas = [
   tenantSchema, branchSchema, userSchema, categorySchema, productSchema,
   stockMovementSchema, customerSchema, leadSchema, contactHistorySchema,
   orderSchema, supplierSchema, purchaseOrderSchema, accountSchema,
-  journalEntrySchema, expenseSchema, departmentSchema, employeeSchema,
+  journalEntrySchema, expenseSchema, expenseRequestSchema, departmentSchema, employeeSchema,
   attendanceSchema, leaveRequestSchema, appraisalSchema, payrollRunSchema, payrollBatchSchema, employeeLoanSchema,
   leaveTypeSchema, publicHolidaySchema, taxRateSchema,
   cartSchema, auditLogSchema, notificationSchema, paymentLogSchema, budgetSchema,
@@ -2396,6 +2466,7 @@ module.exports = {
   Account:        mongoose.model('Account', accountSchema),
   JournalEntry:   mongoose.model('JournalEntry', journalEntrySchema),
   Expense:        mongoose.model('Expense', expenseSchema),
+  ExpenseRequest: mongoose.model('ExpenseRequest', expenseRequestSchema),
   Department:     mongoose.model('Department', departmentSchema),
   Employee:       mongoose.model('Employee', employeeSchema),
   Attendance:     mongoose.model('Attendance', attendanceSchema),
@@ -2453,6 +2524,7 @@ module.exports = {
   ProjectMessage:        mongoose.model('ProjectMessage', projectMessageSchema),
   ProjectReport:         mongoose.model('ProjectReport', projectReportSchema),
   WorkTask:              mongoose.model('WorkTask', workTaskSchema),
+  Todo:                  mongoose.model('Todo', todoSchema),
   Job:                   mongoose.model('Job', jobSchema),
   Contract:              mongoose.model('Contract', contractSchema),
   ContractDocument:      mongoose.model('ContractDocument', contractDocumentSchema),

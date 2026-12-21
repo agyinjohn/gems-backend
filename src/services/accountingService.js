@@ -2819,6 +2819,7 @@ const JOURNAL_SOURCES = [
   { value: 'payroll', label: 'Payroll' },
   { value: 'expense', label: 'Expense' },
   { value: 'vendor_bill', label: 'Vendor bill' },
+  { value: 'receipt', label: 'Money received' },
 ];
 
 function enrichJournalEntry(entry, accMap) {

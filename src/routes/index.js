@@ -55,6 +55,8 @@ const payout = require('../controllers/payoutController');
 const paystackSubaccount = require('../controllers/paystackSubaccountController');
 const sms = require('../controllers/smsController');
 const tasks = require('../controllers/taskController');
+const todos = require('../controllers/todoController');
+const moneyCtl = require('../controllers/moneyController');
 const limits = require('../middleware/rateLimits');
 const emailSettings = require('../controllers/emailController');
 const projects = require('../controllers/projectController');
@@ -1368,9 +1370,25 @@ router.delete('/storefront/cart/:cartId', async (req, res) => {
 });
 
 // PAYMENT LOGS
-router.get('/payment-logs', authenticate, requireTenant, requireFeature('accounting'), async (req, res) => {
+// Recording money by hand — every plan (see moneyController).
+router.get('/money/options',                        authenticate, requireTenant, moneyCtl.options);
+router.post('/money/received',                      authenticate, requireTenant, moneyCtl.recordReceived);
+router.post('/money/received/:id/void',             authenticate, requireTenant, moneyCtl.voidReceived);
+router.get('/money/expenses',                       authenticate, requireTenant, moneyCtl.listExpenses);
+router.post('/money/expenses',                      authenticate, requireTenant, moneyCtl.recordExpense);
+router.get('/money/receipts/:kind/:id',             authenticate, requireTenant, moneyCtl.receipt);
+router.post('/money/expense-requests/:id/approve',  authenticate, requireTenant, moneyCtl.approveExpense);
+router.post('/money/expense-requests/:id/reject',   authenticate, requireTenant, moneyCtl.rejectExpense);
+router.delete('/money/expense-requests/:id',        authenticate, requireTenant, moneyCtl.withdrawExpense);
+
+// The Payments page is on every plan; it was gated on the accounting module and
+// open to any staff role. It is for the people the sidebar shows it to.
+router.get('/payment-logs', authenticate, requireTenant, authorize('business_owner', 'accountant', 'branch_manager', 'custom'), async (req, res) => {
   const { source, status, from, to, page = 1, limit = 50 } = req.query;
   const filter = { tenant_id: req.tenant_id };
+  // Hand-recorded payments carry a branch; a branch-bound user sees only
+  // their branch's. Older automatic logs have none and stay as they were.
+  if (req.user.branch_id) filter.$or = [{ branch_id: req.user.branch_id }, { branch_id: { $exists: false } }];
   if (source) filter.source = source;
   if (status) filter.status = status;
   if (from || to) {
@@ -1385,7 +1403,7 @@ router.get('/payment-logs', authenticate, requireTenant, requireFeature('account
     PaymentLog.countDocuments(filter),
   ]);
   const summary = await PaymentLog.aggregate([
-    { $match: { tenant_id: filter.tenant_id, status: 'success' } },
+    { $match: { tenant_id: filter.tenant_id, status: 'success', ...(filter.$or ? { $or: filter.$or } : {}) } },
     { $group: { _id: '$source', total: { $sum: '$amount' }, count: { $sum: 1 } } },
   ]);
   res.json({ success: true, data: logs, total, page: parseInt(page), pages: Math.ceil(total / parseInt(limit)), summary });
@@ -1953,6 +1971,18 @@ router.post('/tasks',           authenticate, requireTenant, tasks.createTasks);
 router.patch('/tasks/:id/status', authenticate, requireTenant, tasks.setStatus);
 router.put('/tasks/:id',        authenticate, requireTenant, tasks.updateTask);
 router.delete('/tasks/:id',     authenticate, requireTenant, tasks.removeTask);
+
+// TODOS — each person's own list, seen by the people they choose (their
+// supervisor by default), who may comment. See todoController.
+router.get('/todos/mine',        authenticate, requireTenant, todos.listMine);
+router.get('/todos/shared',      authenticate, requireTenant, todos.listShared);
+router.get('/todos/people',      authenticate, requireTenant, todos.people);
+router.put('/todos/settings',    authenticate, requireTenant, todos.updateSettings);
+router.post('/todos',            authenticate, requireTenant, todos.create);
+router.put('/todos/:id',         authenticate, requireTenant, todos.update);
+router.patch('/todos/:id/status', authenticate, requireTenant, todos.setStatus);
+router.delete('/todos/:id',      authenticate, requireTenant, todos.remove);
+router.post('/todos/:id/comments', authenticate, requireTenant, todos.comment);
 
 // CRM - CUSTOMERS
 router.get('/customers', authenticate, requireTenant, requireModule('crm'), async (req, res) => {

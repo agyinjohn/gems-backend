@@ -15,7 +15,7 @@
     "db:backfill-product-slugs": "node src/config/backfillProductSlugs.js",
     "db:migrate-branch-stock": "node src/config/migrateBranchStock.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node test/e2e/notifications.e2e.js"
+    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/money.e2e.js"
   },
   "keywords": [],
   "author": "",
