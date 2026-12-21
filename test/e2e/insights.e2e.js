@@ -174,7 +174,7 @@ async function main() {
   ok('locked to East even when asking for Main', r.data?.branch_id === String(east._id) && r.data.branch_locked === true);
   ok('East revenue only', r.data?.headline.revenue === orders.filter((o) => o.createdAt >= new Date(now - 30 * DAY) && String(o.branch_id) === String(east._id)).reduce((s, o) => s + o.total, 0));
   ok('sees East\'s overdue invoice, not Main\'s', r.data?.sections.money.overdue.total === 500);
-  ok('sees East\'s project, not Main\'s', /PRJ-2/.test(JSON.stringify(r.data?.sections.staff.projects)) && !/PRJ-1/.test(JSON.stringify(r.data?.sections.staff.projects)));
+  ok('sees East\'s project, not Main\'s', /PRJ-2/.test(JSON.stringify(r.data?.sections.projects.rows)) && !/PRJ-1/.test(JSON.stringify(r.data?.sections.projects.rows)));
   ok('rice out of stock at East while still selling', r.data?.sections.stock.running_out.some((x) => x.where === 'East' && x.qty === 0) && r.data.findings.some((x) => x.id === 'out_of_stock'));
 
   // ── who may not ────────────────────────────────────────────────────────────
@@ -187,6 +187,61 @@ async function main() {
   ok('custom role without the page refused', r.status === 403);
   r = await api('/insights?branch_id=000000000000000000000000', tokens.owner);
   ok('another business\'s branch: not found', r.status === 404);
+
+  // ── a print shop that also runs projects: money that is not till sales ─────
+  console.log('\n# A print and fit-out business: invoices, jobs, recorded money, the ledger');
+  const accounting = require(path.join(ROOT, 'src/services/accountingService'));
+  const kojo = await M.Tenant.create({ business_name: 'Kojo Prints', slug: `kojo-${now}`, email: `kojo-${now}@e2e-ama.test`, plan: 'enterprise', subscription_status: 'trial', trial_ends_at: new Date(now + 10 * DAY), max_users: 9 });
+  const K = kojo._id;
+  await accounting.seedChartOfAccounts(K);
+  const kOwner = await M.User.create({ tenant_id: K, name: 'Kojo', email: `kojo-owner-${now}@e2e-ama.test`, password_hash: hash, role: 'business_owner' });
+  // A service request paid online, its job invoiced as well: one sum, not two.
+  const [paidRequest] = await M.Order.collection.insertMany([{ tenant_id: K, order_number: 'SR-1', source: 'service_request', customer_name: 'Adwoa', payment_status: 'paid', status: 'completed', total: 500, subtotal: 500, items: [], createdAt: ago(6), updatedAt: ago(2) }]).then((x) => Object.values(x.insertedIds));
+  await M.Order.collection.insertOne({ tenant_id: K, order_number: 'SR-2', source: 'service_request', customer_name: 'Kwabena', payment_status: 'pending', status: 'pending', quote_status: 'awaiting_quote', total: 0, items: [], createdAt: ago(4), updatedAt: ago(4) });
+  const project = (await M.Project.create({ tenant_id: K, code: 'PRJ-9', name: 'Bank fit-out', status: 'active', contract_value: 20000, budget_lines: [{ category: 'Materials', budget: 1000 }], start_date: ago(20), planned_end_date: new Date(now + 40 * DAY), progress_pct: 30 }))._id;
+  const inv = (number, total, extra = {}) => ({ tenant_id: K, invoice_number: number, customer_name: 'Client', status: 'sent', total, amount_due: total, issue_date: ago(5), due_date: new Date(now + 20 * DAY), order_id: null, ...extra });
+  const invIds = Object.values((await M.Invoice.collection.insertMany([
+    inv('INV-J1', 500), inv('INV-J2', 1200), inv('INV-P1', 5000, { project_id: project }), inv('INV-M1', 800),
+    inv('INV-D', 999, { status: 'draft' }), inv('INV-O', 700, { order_id: new mongoose.Types.ObjectId() }),
+  ])).insertedIds);
+  await M.Job.collection.insertMany([
+    { tenant_id: K, code: 'JOB-1', title: 'Wedding cards', status: 'invoiced', service_request_id: paidRequest, invoice_id: invIds[0], items: [{ description: 'Cards', quantity: 1, unit_price: 500, total: 500 }], createdAt: ago(6) },
+    { tenant_id: K, code: 'JOB-2', title: 'Shop banners', status: 'invoiced', invoice_id: invIds[1], items: [{ description: 'Banners', quantity: 1, unit_price: 1200, total: 1200 }], createdAt: ago(8) },
+    { tenant_id: K, code: 'JOB-3', title: 'Church flyers', status: 'done', completed_date: ago(5), items: [{ description: 'Flyers', quantity: 1, unit_price: 650, total: 650 }], createdAt: ago(9) },
+  ]);
+  await M.PaymentLog.collection.insertMany([
+    { tenant_id: K, source: 'received', kind: 'service', reference: 'RCV-1', amount: 300, status: 'success', received_at: ago(3), createdAt: ago(3) },
+    { tenant_id: K, source: 'received', kind: 'service', reference: 'RCV-2', amount: 400, status: 'voided', received_at: ago(3), createdAt: ago(3) },
+  ]);
+  await M.VendorBill.collection.insertOne({ tenant_id: K, bill_number: 'BILL-1', vendor_name: 'Paper Ltd', status: 'posted', total: 1000, amount_due: 1000, issue_date: ago(12), due_date: ago(2) });
+  await M.Expense.collection.insertOne({ tenant_id: K, title: 'Plywood', category: 'Materials', amount: 1500, project_id: project, expense_date: ago(7) });
+  // The ledger: 10,000 put in long ago; lately 1,150 in (150 of it VAT) and 9,000 out.
+  await accounting.postJournalEntry({ tenantId: K, description: 'Capital', date: ago(200), reference: 'CAP-1', lines: [{ accountCode: '1001', debit: 10000, credit: 0 }, { accountCode: '3001', debit: 0, credit: 10000 }] });
+  await accounting.postSaleEntry({ tenantId: K, amount: 1150, taxAmount: 150, reference: 'GL-SALE', date: ago(10) });
+  await accounting.postExpenseEntry({ tenantId: K, amount: 9000, reference: 'GL-EXP', date: ago(15) });
+  const kTok = (await (await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: kOwner.email, password: PASSWORD }) })).json()).data?.token;
+  r = await api('/insights?days=30', kTok);
+  ok('reads it', r.status === 200, r.message);
+  const k = r.data; const kf = (id) => k?.findings.find((x) => x.id === id);
+  console.log('   findings:', k?.findings.map((x) => x.id).join(', '));
+  const src = Object.fromEntries((k?.sections.income.by_source || []).map((x) => [x.source, x.now]));
+  ok('earned 7,800: job 1,200 + project 5,000 + invoice 800 + service request 500 + recorded 300',
+    k?.headline.revenue === 7800 && src.job === 1200 && src.project === 5000 && src.invoice === 800 && src.service_request === 500 && src.service === 300, JSON.stringify({ rev: k?.headline.revenue, src }));
+  ok('the job invoice for an already-paid request is not counted again', !Object.values(src).includes(1000) && src.job === 1200);
+  ok('draft invoices, invoices for orders and voided receipts left out', k?.headline.revenue === 7800);
+  ok('not told it has no sales', !kf('no_sales'));
+  ok('costs: the expense and the supplier bill', k?.sections.money.expenses === 1500 && k.sections.money.bills === 1000);
+  ok('owed by customers: 8,200 on sent invoices', k?.headline.owed_to_you === 500 + 1200 + 5000 + 800 + 700, String(k?.headline.owed_to_you));
+  ok('owes Paper Ltd 1,000, late', k?.headline.you_owe === 1000 && /Paper Ltd/.test(kf('bills_overdue')?.detail || ''));
+  ok('Kwabena waiting for a quote', /Kwabena/.test(kf('quotes_waiting')?.detail || ''));
+  ok('finished flyers not invoiced: 650', /650/.test(kf('jobs_unbilled')?.title || ''));
+  ok('fit-out over budget: 1,500 spent on a 1,000 budget', /PRJ-9/.test(kf('projects_over_budget')?.detail || ''));
+  ok('cash from the ledger: 2,150', k?.headline.cash === 2150 && k.sections.money.cash.balance === 2150, JSON.stringify(k?.sections.money.cash));
+  ok('…lasts under a month at this rate: critical', kf('cash_runway')?.severity === 'critical');
+  ok('VAT of 150 held', /VAT/.test(kf('taxes_due')?.detail || '') && k.sections.money.taxes.vat === 150);
+  ok('shows work, projects and the ledger; no shop or stock', k?.present.work && k.present.projects && k.present.ledger && !k.present.shop && !k.present.stock, JSON.stringify(k?.present));
+  r = await api('/insights?days=30', tokens.owner);
+  ok('Ama Mart sees none of it', r.data.headline.revenue === a.headline.revenue && !r.data.findings.some((x) => /Kojo|PRJ-9|Paper Ltd/.test(x.detail)));
 }
 
 main()

@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { Order, Product, StockMovement, PlatformSettings } = require('../models');
 const logPayment = require('../utils/paymentLog');
 const accounting = require('./accountingService');
+const { costOfItems } = require('./costOfSales');
 const { sendOrderConfirmation } = require('./notificationService');
 const { notifyLater } = require('./staffNotifyService');
 const { adjustBranchStock } = require('../utils/branchStock');
@@ -250,10 +251,12 @@ async function fulfillStorefrontOrders({ reference, orderIds }) {
     const hasProduct = order.items.some((i) => i.item_type !== 'service');
     const hasService = order.items.some((i) => i.item_type === 'service');
     const revenueAccountCode = hasProduct ? '4001' : hasService ? '4010' : '4001';
+    // What the goods cost, not what they sold for.
+    const { total: cogs } = await costOfItems(order.tenant_id, order.items);
     await accounting.postSaleEntry({
       tenantId: order.tenant_id,
       amount: order.total,
-      cogsAmount: order.subtotal,
+      cogsAmount: cogs,
       taxAmount: order.tax_amount || 0,
       reference: order.order_number,
       date: new Date(),

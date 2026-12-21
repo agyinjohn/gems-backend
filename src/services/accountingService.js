@@ -2982,6 +2982,7 @@ module.exports = {
   buildAccountingOverview,
   buildBalanceSheetView,
   buildPositionFromGlMap,
+  getGlBalanceMap,
   buildAccountsCoaView,
   buildAccountLedger,
   postOpeningBalanceEntry,
