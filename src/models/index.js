@@ -299,6 +299,10 @@ const userSchema = new Schema({
   // null = the default for their role (on for owners and branch managers).
   daily_summary:        { type: Boolean, default: null },
   last_summary_on:      { type: String, default: '' },   // YYYY-MM-DD of the last one sent
+  // Who sees a new todo unless the person changes it for that todo: their
+  // supervisor (when on) and the people listed here.
+  todo_share_supervisor: { type: Boolean, default: true },
+  todo_default_viewers:  [{ type: Schema.Types.ObjectId, ref: 'User' }],
 }, { timestamps: true, minimize: false });
 userSchema.index({ tenant_id: 1, email: 1 });
 
@@ -1960,6 +1964,33 @@ const workTaskSchema = new Schema({
 workTaskSchema.index({ tenant_id: 1, assignee_id: 1, due_date: 1 });
 workTaskSchema.index({ tenant_id: 1, status: 1, due_date: 1 });
 
+// A person's own todo. Owned by a login (owners often have no staff record),
+// seen by the people they chose — their supervisor unless they untick them —
+// who may read it and comment, never change it.
+const todoSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  owner_id:     { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  owner_name:   String,
+  title:        { type: String, required: true, trim: true, maxlength: 200 },
+  notes:        { type: String, maxlength: 4000, default: '' },
+  // Optional; held as midnight UTC of the calendar day, like tasks.
+  due_date:     { type: Date, default: null },
+  priority:     { type: String, enum: ['low', 'normal', 'high'], default: 'normal' },
+  status:       { type: String, enum: ['todo', 'in_progress', 'done'], default: 'todo' },
+  completed_at: Date,
+  viewers:      [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  comments: [{
+    body:        { type: String, required: true, maxlength: 2000 },
+    author_id:   { type: Schema.Types.ObjectId, ref: 'User' },
+    author_name: String,
+    created_at:  { type: Date, default: Date.now },
+  }],
+  // Viewers are told once when it goes overdue; moving the date re-arms it.
+  overdue_alerted: { type: Boolean, default: false, select: false },
+}, { timestamps: true });
+todoSchema.index({ tenant_id: 1, owner_id: 1, status: 1, due_date: 1 });
+todoSchema.index({ tenant_id: 1, viewers: 1, status: 1 });
+
 // A periodic status report written by the project lead (or a manager).
 const projectReportSchema = new Schema({
   tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -2453,6 +2484,7 @@ module.exports = {
   ProjectMessage:        mongoose.model('ProjectMessage', projectMessageSchema),
   ProjectReport:         mongoose.model('ProjectReport', projectReportSchema),
   WorkTask:              mongoose.model('WorkTask', workTaskSchema),
+  Todo:                  mongoose.model('Todo', todoSchema),
   Job:                   mongoose.model('Job', jobSchema),
   Contract:              mongoose.model('Contract', contractSchema),
   ContractDocument:      mongoose.model('ContractDocument', contractDocumentSchema),

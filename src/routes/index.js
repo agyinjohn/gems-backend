@@ -55,6 +55,7 @@ const payout = require('../controllers/payoutController');
 const paystackSubaccount = require('../controllers/paystackSubaccountController');
 const sms = require('../controllers/smsController');
 const tasks = require('../controllers/taskController');
+const todos = require('../controllers/todoController');
 const limits = require('../middleware/rateLimits');
 const emailSettings = require('../controllers/emailController');
 const projects = require('../controllers/projectController');
@@ -1953,6 +1954,18 @@ router.post('/tasks',           authenticate, requireTenant, tasks.createTasks);
 router.patch('/tasks/:id/status', authenticate, requireTenant, tasks.setStatus);
 router.put('/tasks/:id',        authenticate, requireTenant, tasks.updateTask);
 router.delete('/tasks/:id',     authenticate, requireTenant, tasks.removeTask);
+
+// TODOS — each person's own list, seen by the people they choose (their
+// supervisor by default), who may comment. See todoController.
+router.get('/todos/mine',        authenticate, requireTenant, todos.listMine);
+router.get('/todos/shared',      authenticate, requireTenant, todos.listShared);
+router.get('/todos/people',      authenticate, requireTenant, todos.people);
+router.put('/todos/settings',    authenticate, requireTenant, todos.updateSettings);
+router.post('/todos',            authenticate, requireTenant, todos.create);
+router.put('/todos/:id',         authenticate, requireTenant, todos.update);
+router.patch('/todos/:id/status', authenticate, requireTenant, todos.setStatus);
+router.delete('/todos/:id',      authenticate, requireTenant, todos.remove);
+router.post('/todos/:id/comments', authenticate, requireTenant, todos.comment);
 
 // CRM - CUSTOMERS
 router.get('/customers', authenticate, requireTenant, requireModule('crm'), async (req, res) => {

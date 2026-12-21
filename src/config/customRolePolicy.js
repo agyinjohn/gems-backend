@@ -17,7 +17,7 @@ const PAGES_V2 = 'pages.v2';
 
 const RULES = [
   // ── Open to every signed-in user ─────────────────────────────────────────
-  { prefixes: ['/auth', '/tasks', '/notifications', '/my-tenant', '/plan-prices', '/chat', '/marketplace', '/billing/status'], open: true },
+  { prefixes: ['/auth', '/tasks', '/todos', '/notifications', '/my-tenant', '/plan-prices', '/chat', '/marketplace', '/billing/status'], open: true },
   // Pick-lists other screens need to render.
   { prefixes: ['/branches', '/departments', '/categories', '/locations'], openRead: true },
   { prefixes: ['/branches'], pages: ['/branches'], legacy: ['branches.manage'] },
