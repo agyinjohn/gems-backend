@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const { User, ChatConversation } = require('../models');
+const { setIO, userRoom } = require('./io');
 
 /**
  * Authentication and room rules for the live support chat.
@@ -14,6 +15,7 @@ const { User, ChatConversation } = require('../models');
  *     the business it belongs to.
  */
 module.exports = function chatSocket(io) {
+  setIO(io);
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
@@ -31,6 +33,8 @@ module.exports = function chatSocket(io) {
 
   io.on('connection', (socket) => {
     const me = socket.data.user;
+    // Their own notifications arrive here, live.
+    socket.join(userRoom(me.id));
 
     socket.on('join_admin', () => {
       if (me.role === 'platform_admin') socket.join('admin_room');

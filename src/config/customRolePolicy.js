@@ -98,4 +98,4 @@ function customRoleAllows(perms, method, apiPath) {
   });
 }
 
-module.exports = { customRoleAllows, PAGES_V2 };
+module.exports = { customRoleAllows, holdsAny, PAGES_V2 };

@@ -465,6 +465,9 @@ const productSchema = new Schema({
    * (branch ran out) but the entry is kept so the history is readable.
    */
   branch_stock:        { type: [{ branch_id: { type: Schema.Types.ObjectId, ref: 'Branch' }, qty: { type: Number, default: 0 } }], default: [] },
+  // Where a low-stock alert has already gone out ('all' or a branch id), so
+  // staff hear once when stock runs low, and again only after it is restocked.
+  low_alerted:         { type: [String], default: [], select: false },
   is_active:           { type: Boolean, default: true },
   created_by:          { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
@@ -1190,6 +1193,25 @@ const roleSchema = new Schema({
 roleSchema.index({ tenant_id: 1, name: 1 }, { unique: true });
 
 // AUDIT LOG
+// NOTIFICATION — one row per person per event, so each person has their own
+// read state. Who gets which event is decided in services/staffNotifyService.
+const notificationSchema = new Schema({
+  tenant_id:  { type: Schema.Types.ObjectId, ref: 'Tenant' },
+  user_id:    { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  branch_id:  { type: Schema.Types.ObjectId, ref: 'Branch' },
+  event:      { type: String, required: true },   // e.g. task_assigned, low_stock
+  category:   { type: String, required: true },   // sales, stock, procurement, hr, work
+  title:      { type: String, required: true },
+  message:    { type: String, default: '' },
+  link:       { type: String, default: '' },
+  actor_name: String,
+  read_at:    Date,
+}, { timestamps: true });
+notificationSchema.index({ user_id: 1, createdAt: -1 });
+notificationSchema.index({ user_id: 1, read_at: 1 });
+// Old notifications are cleared after 180 days.
+notificationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 180 * 86400 });
+
 const auditLogSchema = new Schema({
   tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant' },
   branch_id:   { type: Schema.Types.ObjectId, ref: 'Branch' },
@@ -2306,7 +2328,7 @@ const allSchemas = [
   journalEntrySchema, expenseSchema, departmentSchema, employeeSchema,
   attendanceSchema, leaveRequestSchema, appraisalSchema, payrollRunSchema, payrollBatchSchema, employeeLoanSchema,
   leaveTypeSchema, publicHolidaySchema, taxRateSchema,
-  cartSchema, auditLogSchema, paymentLogSchema, budgetSchema,
+  cartSchema, auditLogSchema, notificationSchema, paymentLogSchema, budgetSchema,
   invoiceSchema, creditNoteSchema, accountingPeriodSchema, vendorBillSchema, bankReconciliationSchema,
   chatConversationSchema, chatMessageSchema, roleSchema,
   storageLocationSchema, assetCategorySchema, assetSchema, assetLogSchema,
@@ -2365,6 +2387,7 @@ module.exports = {
   Cart:           mongoose.model('Cart', cartSchema),
   PaymentLog:        mongoose.model('PaymentLog', paymentLogSchema),
   AuditLog:          mongoose.model('AuditLog', auditLogSchema),
+  Notification:      mongoose.model('Notification', notificationSchema),
   PlatformSettings:      mongoose.model('PlatformSettings', platformSettingsSchema),
   BillingTransaction:    mongoose.model('BillingTransaction', billingTransactionSchema),
   CardAuthorization:     mongoose.model('CardAuthorization', cardAuthorizationSchema),

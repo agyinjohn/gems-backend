@@ -4,6 +4,7 @@ const { Order, Product, StockMovement, PlatformSettings } = require('../models')
 const logPayment = require('../utils/paymentLog');
 const accounting = require('./accountingService');
 const { sendOrderConfirmation } = require('./notificationService');
+const { notifyLater } = require('./staffNotifyService');
 const { adjustBranchStock } = require('../utils/branchStock');
 
 let cachedCredentials = null;
@@ -308,6 +309,13 @@ async function fulfillStorefrontOrders({ reference, orderIds }) {
       customerPhone: order.customer_phone,
       channel: 'storefront',
     }).catch(() => {});
+    notifyLater('online_order_paid', {
+      tenantId: order.tenant_id,
+      branchId: order.branch_id,
+      title: `New online order ${order.order_number}`,
+      message: `${order.customer_name || 'A customer'} paid GHS ${Number(order.total || 0).toFixed(2)} for ${order.items.length} item(s).`,
+      link: '/orders',
+    });
 
     // Split-settled orders already paid the tenant at the gateway; there is
     // nothing in the platform balance to send on. Otherwise push the takings
