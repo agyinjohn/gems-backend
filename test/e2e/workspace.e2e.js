@@ -268,6 +268,102 @@ async function main() {
   const older = await api('GET', `/staff-chat/conversations/${dm.id}/messages?before=${encodeURIComponent(r.data[0].created_at)}`, manager.token);
   ok('and older ones page back', older.data.length === 12 && !older.more, `${older.data.length}`);
   [yaaLive, kwameAgain].forEach((l) => l.sock.disconnect());
+
+  // ── Calendar ───────────────────────────────────────────────────────────────
+  console.log('\n# Calendar');
+  const T = abena.t._id;
+  const yaaEmp = await M.Employee.findOne({ user_id: clerk.user._id });
+  await M.Employee.updateOne({ _id: yaaEmp._id }, { date_of_birth: new Date('1990-03-15'), branch_id: abena.branch._id });
+  await M.PublicHoliday.create({ tenant_id: T, name: 'Independence Day', date: new Date('2020-03-06'), is_recurring: true });
+  await M.PublicHoliday.create({ tenant_id: other.t._id, name: 'Their holiday', date: new Date('2027-03-02') });
+  await M.LeaveRequest.create({ tenant_id: T, branch_id: abena.branch._id, employee_id: yaaEmp._id, start_date: new Date('2027-03-08'), end_date: new Date('2027-03-10'), status: 'approved' });
+  await M.LeaveRequest.create({ tenant_id: T, branch_id: abena.branch._id, employee_id: yaaEmp._id, start_date: new Date('2027-03-17'), end_date: new Date('2027-03-17'), status: 'pending' });
+  await M.WorkTask.create({ tenant_id: T, title: 'Shelf labels', assignee_id: yaaEmp._id, assigned_by: manager.user._id, due_date: new Date('2027-03-12') });
+  const raw = (name, doc) => mongoose.connection.collection(name).insertOne({ tenant_id: T, createdAt: new Date(), updatedAt: new Date(), ...doc });
+  await raw('invoices', { branch_id: abena.branch._id, invoice_number: 'INV-77', customer_name: 'Kofi Ltd', status: 'sent', amount_due: 500, total: 500, due_date: new Date('2027-03-20') });
+  await raw('invoices', { branch_id: abena.branch._id, invoice_number: 'INV-78', customer_name: 'Paid Ltd', status: 'paid', amount_due: 0, total: 50, due_date: new Date('2027-03-20') });
+  await raw('purchaseorders', { branch_id: abena.branch._id, po_number: 'PO-9', status: 'approved', expected_date: new Date('2027-03-22') });
+  await raw('contracts', { branch_id: abena.branch._id, contract_number: 'C-1', title: 'Cleaning', status: 'active', end_date: new Date('2027-03-25') });
+
+  const MARCH = 'from=2027-03-01T00:00:00Z&to=2027-04-01T00:00:00Z';
+  const cal = async (who, q = MARCH) => (await api('GET', `/calendar?${q}`, who.token)).data || [];
+  const titles = (items, source) => items.filter((i) => !source || i.source === source).map((i) => i.title);
+
+  r = await api('GET', '/calendar', clerk.token);
+  ok('a range is needed', r.status === 400);
+  r = await api('GET', '/calendar?from=2027-01-01&to=2027-12-31', clerk.token);
+  ok('and it cannot be a whole year', r.status === 400);
+
+  let items = await cal(clerk);
+  ok('a yearly holiday shows in every year', titles(items, 'holiday').join() === 'Independence Day' && items.find((i) => i.source === 'holiday').start === '2027-03-06', JSON.stringify(items.filter((i) => i.source === 'holiday')));
+  ok('another business\'s holiday does not', !titles(items).includes('Their holiday'));
+  ok('birthdays show for colleagues', titles(await cal(accountant), 'birthday').join() === 'Yaa’s birthday');
+  ok('your own approved leave shows, pending does not', titles(items, 'leave').join() === 'You on annual leave' && items.find((i) => i.source === 'leave').end === '2027-03-10');
+  ok('your task due shows', titles(items, 'task').join() === 'Task due: Shelf labels');
+  ok('money and stock dates are not shown to sales staff', !items.some((i) => ['invoice', 'purchase_order', 'contract'].includes(i.source)), titles(items).join(' | '));
+  items = await cal(manager);
+  ok('the branch manager sees leave in their branch', titles(items, 'leave').join() === 'Yaa on annual leave');
+  ok('and the task they gave out', titles(items, 'task').join() === 'Yaa · due: Shelf labels');
+  ok('the HR manager sees leave', titles(await cal(hr), 'leave').join() === 'Yaa on annual leave');
+  ok('the accountant does not see other people\'s leave', titles(await cal(accountant), 'leave').length === 0);
+  ok('the accountant sees unpaid invoices falling due', titles(await cal(accountant), 'invoice').join() === 'Invoice INV-77 due · Kofi Ltd');
+  items = await cal(owner);
+  ok('the owner sees deliveries and contracts ending', titles(items, 'purchase_order').join() === 'PO-9 expected' && titles(items, 'contract').join() === 'Contract ends: Cleaning', titles(items).join(' | '));
+  ok('another business sees none of it', (await cal(otherOwner)).filter((i) => i.source !== 'holiday').length === 0 && titles(await cal(otherOwner), 'holiday').join() === 'Their holiday');
+
+  r = await api('POST', '/calendar/events', clerk.token, { title: 'Stock check with Kwame', kind: 'meeting', start_at: '2027-03-11T10:00:00Z', end_at: '2027-03-11T09:00:00Z' });
+  ok('an event cannot end before it starts', r.status === 400);
+  r = await api('POST', '/calendar/events', clerk.token, { title: 'Everyone party', start_at: '2027-03-11T10:00:00Z', audience: 'everyone' });
+  ok('sales staff cannot put events in everyone\'s calendar', r.status === 403);
+  r = await api('POST', '/calendar/events', clerk.token, { title: 'Stock check with Kwame', kind: 'meeting', location: 'Store room', start_at: '2027-03-11T10:00:00Z', end_at: '2027-03-11T11:00:00Z', user_ids: [String(manager.user._id), String(otherOwner.user._id)], reminder_minutes: 15 });
+  const meeting = r.data;
+  ok('anyone can invite colleagues (other businesses dropped)', r.status === 201 && meeting.invited.map((p) => p.name).join() === 'Kwame' && meeting.can_manage, JSON.stringify(r));
+  ok('the invitee sees it', titles(await cal(manager), 'event').includes('Stock check with Kwame'));
+  ok('others do not', !titles(await cal(accountant), 'event').includes('Stock check with Kwame'));
+  ok('a timed event keeps its times', (await cal(manager)).find((i) => i.title === 'Stock check with Kwame').start === '2027-03-11T10:00:00.000Z');
+  await sleep(500);
+  ok('the invitee is told', (await M.Notification.countDocuments({ user_id: manager.user._id, event: 'calendar_invite', title: /Stock check/ })) === 1);
+  ok('the reminder is armed 15 minutes before', (await M.CalendarEvent.findById(meeting.id)).next_remind_at.toISOString() === '2027-03-11T09:45:00.000Z');
+  r = await api('GET', `/calendar/events/${meeting.id}`, accountant.token);
+  ok('someone not invited cannot open it', r.status === 404);
+  r = await api('GET', `/calendar/events/${meeting.id}`, otherOwner.token);
+  ok('nor can another business', r.status === 404);
+  r = await api('PUT', `/calendar/events/${meeting.id}`, manager.token, { title: 'Mine now' });
+  ok('an invitee cannot change it', r.status === 403);
+  r = await api('PUT', `/calendar/events/${meeting.id}`, clerk.token, { start_at: '2027-03-12T14:00:00Z', end_at: '2027-03-12T15:00:00Z' });
+  ok('the maker moves it', r.success && r.data.start_at === '2027-03-12T14:00:00.000Z');
+  await sleep(500);
+  ok('and the invitee is told it moved', (await M.Notification.countDocuments({ user_id: manager.user._id, event: 'calendar_invite', title: /^Moved: Stock check/ })) === 1);
+
+  r = await api('POST', '/calendar/events', owner.token, { title: 'Weekly stock count', all_day: true, start_at: '2027-03-05', repeat: 'weekly', repeat_until: '2027-03-31', audience: 'everyone' });
+  ok('the owner adds a weekly event for everyone', r.status === 201, JSON.stringify(r));
+  items = (await cal(kumasiClerk)).filter((i) => i.title === 'Weekly stock count');
+  ok('it repeats every week until its end', items.map((i) => i.start).join() === '2027-03-05,2027-03-12,2027-03-19,2027-03-26' && items.every((i) => i.all_day && i.event_id === r.data.id), JSON.stringify(items));
+  r = await api('POST', '/calendar/events', manager.token, { title: 'Main branch meeting', start_at: '2027-03-15T08:00:00Z', audience: 'everyone' });
+  ok('a branch manager\'s event goes to their branch only', r.status === 201 && r.data.audience === 'custom' && r.data.branch_ids.join() === String(abena.branch._id), JSON.stringify(r));
+  ok('a main-branch clerk sees it', titles(await cal(clerk), 'event').includes('Main branch meeting'));
+  ok('a Kumasi clerk does not', !titles(await cal(kumasiClerk), 'event').includes('Main branch meeting'));
+  ok('an hour-long default when no end is given', (await cal(clerk)).find((i) => i.title === 'Main branch meeting').end === '2027-03-15T09:00:00.000Z');
+
+  // Reminders: an event soon enough that its reminder is already due.
+  const { runCalendarReminders } = require(path.join(ROOT, 'src/controllers/calendarController'));
+  const soon = new Date(Date.now() + 10 * 60000);
+  r = await api('POST', '/calendar/events', clerk.token, { title: 'Quick huddle', start_at: soon.toISOString(), user_ids: [String(accountant.user._id)], reminder_minutes: 15 });
+  ok('a reminder already due is sent straight away', (await M.CalendarEvent.findById(r.data.id)).next_remind_at <= new Date());
+  await runCalendarReminders(new Date());
+  await sleep(400);
+  ok('everyone in it is reminded', (await M.Notification.countDocuments({ event: 'calendar_reminder', title: 'Coming up: Quick huddle' })) === 2);
+  ok('and not reminded twice', (await M.CalendarEvent.findById(r.data.id)).next_remind_at === null);
+  await runCalendarReminders(new Date());
+  await sleep(300);
+  ok('a second run sends nothing more', (await M.Notification.countDocuments({ event: 'calendar_reminder', title: 'Coming up: Quick huddle' })) === 2);
+
+  r = await api('DELETE', `/calendar/events/${meeting.id}`, manager.token);
+  ok('an invitee cannot remove it', r.status === 403);
+  r = await api('DELETE', `/calendar/events/${meeting.id}`, clerk.token);
+  await sleep(500);
+  ok('the maker removes it and the invitee is told', r.success && (await M.Notification.countDocuments({ user_id: manager.user._id, title: /^Cancelled: Stock check/ })) === 1);
+  ok('it is gone from the calendar', !titles(await cal(manager), 'event').includes('Stock check with Kwame'));
 }
 
 main()

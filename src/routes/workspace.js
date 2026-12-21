@@ -56,4 +56,12 @@ router.post('/staff-chat/conversations/:id/messages', signedIn, team.sendMessage
 router.post('/staff-chat/conversations/:id/read', signedIn, team.markConversationRead);
 router.delete('/staff-chat/messages/:id', signedIn, team.deleteMessage);
 
+// ── Shared calendar ──────────────────────────────────────────────────────────
+const calendar = require('../controllers/calendarController');
+router.get('/calendar', signedIn, calendar.listCalendar);
+router.post('/calendar/events', signedIn, calendar.createEvent);
+router.get('/calendar/events/:id', signedIn, calendar.getEvent);
+router.put('/calendar/events/:id', signedIn, calendar.updateEvent);
+router.delete('/calendar/events/:id', signedIn, calendar.deleteEvent);
+
 module.exports = router;

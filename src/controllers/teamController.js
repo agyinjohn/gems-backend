@@ -425,6 +425,7 @@ const deleteMessage = async (req, res) => {
 };
 
 module.exports = {
+  placeOf, reaches, audienceFrom,
   listAnnouncements, unreadAnnouncements, createAnnouncement, updateAnnouncement, deleteAnnouncement, readAnnouncement, announcementReaders,
   chatPeople, listConversations, chatUnread, openDirect, createGroup, updateGroup, listMessages, sendMessage, markConversationRead, deleteMessage,
 };

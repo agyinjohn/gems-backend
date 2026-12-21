@@ -79,6 +79,10 @@ const EVENTS = {
     label: 'New notice', hint: 'A notice on the board was posted to you.', email: false },
   announcement_important:   { category: 'team', direct: true, locked: ['in_app', 'email'],
     label: 'Important notice', hint: 'A notice marked important. Always by email too.', email: true },
+  calendar_invite:          { category: 'team', direct: true,
+    label: 'Calendar invitations', hint: 'An event was put in your calendar, moved or cancelled.', email: false },
+  calendar_reminder:        { category: 'team', direct: true,
+    label: 'Event reminders', hint: 'An event in your calendar is coming up.', email: false },
   // Projects and contracts
   project_report:           { category: 'projects', roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
     label: 'Project report submitted', hint: 'A project lead sent in a progress report.', email: true },

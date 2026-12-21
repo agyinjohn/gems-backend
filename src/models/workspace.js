@@ -63,11 +63,46 @@ const staffMessageSchema = new Schema({
 }, { timestamps: true });
 staffMessageSchema.index({ conversation_id: 1, createdAt: -1 });
 
-[announcementSchema, staffConversationSchema, staffMessageSchema].forEach(withJson);
+// ── Shared calendar ──────────────────────────────────────────────────────────
+// An all-day event holds midnight UTC of its first and last day (inclusive);
+// a timed one holds real instants. A repeating event keeps its first
+// occurrence here and is expanded when a range is read.
+const calendarEventSchema = new Schema({
+  tenant_id:       { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  title:           { type: String, required: true, trim: true, maxlength: 150 },
+  description:     { type: String, maxlength: 4000, default: '' },
+  location:        { type: String, maxlength: 200, default: '' },
+  kind:            { type: String, enum: ['meeting', 'event', 'deadline', 'reminder'], default: 'event' },
+  all_day:         { type: Boolean, default: false },
+  start_at:        { type: Date, required: true },
+  end_at:          { type: Date, required: true },
+  repeat:          { type: String, enum: ['none', 'daily', 'weekly', 'monthly', 'yearly'], default: 'none' },
+  repeat_until:    { type: Date, default: null },
+  // Who it is for, as on the notice board, plus people invited by name.
+  audience:        { type: String, enum: ['everyone', 'custom'], default: 'custom' },
+  branch_ids:      [{ type: Schema.Types.ObjectId, ref: 'Branch' }],
+  department_ids:  [{ type: Schema.Types.ObjectId, ref: 'Department' }],
+  roles:           [String],
+  user_ids:        [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  created_by:      { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  created_by_name: String,
+  // Minutes before the start to remind people; null for none.
+  reminder_minutes: { type: Number, default: null },
+  // When the next reminder is due; cleared once the last one has gone.
+  next_remind_at:  { type: Date, default: null },
+  // The start (08:00 for an all-day event) of the occurrence that reminder is for.
+  remind_for:      { type: Date, default: null },
+}, { timestamps: true });
+calendarEventSchema.index({ tenant_id: 1, start_at: 1 });
+calendarEventSchema.index({ tenant_id: 1, repeat: 1 });
+calendarEventSchema.index({ next_remind_at: 1 }, { partialFilterExpression: { next_remind_at: { $type: 'date' } } });
+
+[announcementSchema, staffConversationSchema, staffMessageSchema, calendarEventSchema].forEach(withJson);
 
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
   StaffMessage:      mongoose.model('StaffMessage', staffMessageSchema),
+  CalendarEvent:     mongoose.model('CalendarEvent', calendarEventSchema),
   withJson,
 };
