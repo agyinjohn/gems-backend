@@ -29,6 +29,7 @@ const RULES = [
     pages: ['/orders', '/service-requests', '/reviews', '/store-settings'], readPages: ['/pos', '/crm', '/daily-sales', '/jobs'], legacy: ['orders.view'], action: 'orders.manage' },
   { prefixes: ['/daily-sales', '/reports'], pages: ['/reports', '/daily-sales'], legacy: ['reports.view'] },
   { prefixes: ['/dashboard'], pages: ['/dashboard'], legacy: ['dashboard.view'] },
+  { prefixes: ['/insights'], pages: ['/insights'], legacy: ['reports.view'] },
 
   // ── Stock ────────────────────────────────────────────────────────────────
   { prefixes: ['/products', '/product-info', '/stock-movements', '/inventory', '/categories', '/locations', '/asset-categories', '/assets'],
