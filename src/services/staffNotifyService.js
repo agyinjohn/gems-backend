@@ -89,6 +89,8 @@ const EVENTS = {
     label: 'Event reminders', hint: 'An event in your calendar is coming up.', email: false },
   quote_answered:           { category: 'sales', direct: true,
     label: 'Quote answered', hint: 'A customer accepted or declined a quote through its link.', email: true },
+  recurring_invoice:        { category: 'sales', direct: true,
+    label: 'Recurring invoice made', hint: 'An invoice was made from a schedule you set up.', email: false },
   // Projects and contracts
   project_report:           { category: 'projects', roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
     label: 'Project report submitted', hint: 'A project lead sent in a progress report.', email: true },

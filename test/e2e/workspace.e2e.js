@@ -67,10 +67,28 @@ function unzip(buf) {
 
 let server; let mongoose;
 
+// A stand-in for the SMS gateway: every text is kept here to be read back.
+const http = require('http');
+const texts = [];
+const SMS_PORT = PORT + 1000;
+const smsGateway = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    try { const j = JSON.parse(body || '{}'); texts.push({ to: j.recipient || j.to, message: j.message }); } catch { texts.push({ raw: body }); }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ status: 'success', message: 'Sent', mode: 'live', data: { id: texts.length } }));
+  });
+});
+process.env.GTHINK_BASE_URL = `http://127.0.0.1:${SMS_PORT}`;
+process.env.GTHINK_API_KEY = 'fake-sms-key';
+process.env.MNOTIFY_API_KEY = '';
+process.env.FRONTEND_URL = 'http://localhost:3000';
+
 async function main() {
+  await new Promise((r) => smsGateway.listen(SMS_PORT, '127.0.0.1', r));
   const env = {
     ...process.env, NODE_ENV: 'test', PORT: String(PORT), MONGO_URI, JWT_SECRET: 'e2e-secret', RATE_LIMIT_DISABLED: 'true',
-    FRONTEND_URL: 'http://localhost:3000', GTHINK_API_KEY: '', MNOTIFY_API_KEY: '', PLATFORM_GMAIL_USER: '', PLATFORM_GMAIL_APP_PASSWORD: '',
+    FRONTEND_URL: 'http://localhost:3000', GTHINK_API_KEY: 'fake-sms-key', GTHINK_BASE_URL: `http://127.0.0.1:${SMS_PORT}`, MNOTIFY_API_KEY: '', PLATFORM_GMAIL_USER: '', PLATFORM_GMAIL_APP_PASSWORD: '',
   };
   server = spawn(process.execPath, ['src/server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
@@ -572,11 +590,167 @@ async function main() {
   r = await api('POST', '/quotes', clerk.token, { customer_name: 'Draft only', lines });
   r = await api('DELETE', `/quotes/${r.data.id}`, clerk.token);
   ok('a draft can be deleted', r.success);
+
+  // ── Receivables ────────────────────────────────────────────────────────────
+  console.log('\n# Receivables');
+  const recv = require(path.join(ROOT, 'src/services/receivablesService'));
+  await M.Tenant.updateOne({ _id: T }, { $set: { sms_credits: 100 } });
+  await require(path.join(ROOT, 'src/services/accountingService')).seedChartOfAccounts(T);
+  const kwame = await M.Customer.create({ tenant_id: T, name: 'Kwame Asare', company: 'Kwame Ltd', email: 'kwame@e2e-ws.test', phone: '0244111222' });
+  const ago = (d) => new Date(Date.now() - d * DAY);
+  const invoice = async (fields, { issue, due, paid = 0, send = true }) => {
+    const made = (await api('POST', '/invoices', owner.token, { due_date: due.toISOString(), lines: [{ description: 'Goods', quantity: 1, unit_price: fields.total }], ...fields })).data;
+    if (send) await api('PATCH', `/invoices/${made.id || made._id}/send`, owner.token);
+    await M.Invoice.updateOne({ _id: made.id || made._id }, { $set: { issue_date: issue, due_date: due } });
+    if (paid) {
+      await api('POST', `/invoices/${made.id || made._id}/payments`, owner.token, { amount: paid, method: 'mobile_money', date: ago(20).toISOString() });
+    }
+    return String(made.id || made._id);
+  };
+  // Clear the quote invoices out of the way so the sums below are just these.
+  await M.Invoice.updateMany({ tenant_id: T }, { $set: { status: 'void' } });
+  const invA = await invoice({ customer_id: String(kwame._id), customer_name: 'Kwame Ltd', total: 500 }, { issue: ago(40), due: ago(10), paid: 200 });
+  const invB = await invoice({ customer_id: String(kwame._id), customer_name: 'Kwame Ltd', total: 300 }, { issue: ago(5), due: new Date(Date.now() + 2 * DAY) });
+  const invC = await invoice({ customer_name: 'Cash Customer', total: 100 }, { issue: ago(70), due: ago(40) });
+  await invoice({ customer_id: String(kwame._id), customer_name: 'Kwame Ltd', total: 999 }, { issue: ago(3), due: ago(1), send: false });
+
+  r = await api('GET', '/receivables', clerk.token);
+  ok('sales staff cannot see receivables', r.status === 403);
+  r = await api('GET', '/receivables', accountant.token);
+  const tot = r.data?.totals;
+  ok('who owes: totals and ageing', r.success && tot.due === 700 && tot.overdue === 400 && tot.current === 300 && tot.d1_30 === 300 && tot.d31_60 === 100 && tot.invoices === 3, JSON.stringify(tot));
+  ok('worst first, with contact details', r.data.customers[0].name === 'Kwame Ltd' && r.data.customers[0].due === 600 && r.data.customers[0].phone === '0244111222' && r.data.customers[0].oldest_days === 10 && r.data.customers[1].name === 'Cash Customer' && r.data.customers[1].customer_id === null, JSON.stringify(r.data.customers));
+  ok('drafts are not owed', !r.data.customers.some((c) => c.due >= 999));
+  ok('another business sees nothing', (await api('GET', '/receivables', otherOwner.token)).data.customers.length === 0);
+
+  // A refund (credit note) makes part of an invoice owed again.
+  r = await api('POST', '/credit-notes', owner.token, { invoice_id: invA, amount: 50, reason: 'Returned one item' });
+  ok('credit note given', r.status === 201, JSON.stringify(r));
+  r = await api('GET', `/receivables/statement?customer_id=${kwame._id}&from=${ago(30).toISOString().slice(0, 10)}`, accountant.token);
+  const st = r.data;
+  ok('statement carries the earlier balance forward', r.success && st.opening === 500, JSON.stringify(st && { opening: st.opening, lines: st.lines }));
+  ok('then the payment, the refund and the new invoice', st.lines.map((l) => `${l.type}:${l.debit || -l.credit}`).join() === 'payment:-200,invoice:300,refund:50', st.lines.map((l) => `${l.type}:${l.debit || -l.credit}`).join());
+  ok('closing balance is what is still unpaid', st.closing === 650 && st.outstanding === 650 && st.lines[st.lines.length - 1].balance === 650 && st.aging.d1_30 === 350 && st.aging.current === 300, JSON.stringify({ c: st.closing, o: st.outstanding, a: st.aging }));
+  ok('statement names the customer and business', st.customer.name === 'Kwame Ltd' && st.customer.phone === '0244111222' && st.business.name === 'Abena Stores');
+  r = await api('GET', '/receivables/statement?name=Cash%20Customer', accountant.token);
+  ok('a customer without a record, by name', r.success && r.data.closing === 100 && r.data.open_invoices[0].days_late === 40, JSON.stringify(r).slice(0, 300));
+
+  r = await api('POST', '/receivables/statement/send', owner.token, { customer_id: String(kwame._id), channel: 'sms' });
+  ok('statement texted to the customer', r.success && texts.some((t) => /balance is GHS 650\.00/.test(t.message) && /GHS 350\.00 is overdue/.test(t.message)), JSON.stringify(texts.slice(-1)));
+  r = await api('POST', '/receivables/statement/send', owner.token, { customer_id: String(kwame._id), channel: 'email' });
+  ok('emailing says why it failed when email is not set up', r.status === 502 && /could not be sent/.test(r.message), JSON.stringify(r));
+  r = await api('POST', '/receivables/statement/send', owner.token, { name: 'Cash Customer', channel: 'sms' });
+  ok('no phone, no text', r.status === 400 && /no phone/.test(r.message));
+
+  // Reminder settings
+  r = await api('PUT', '/receivables/settings', accountant.token, { after_days: '1, x' });
+  ok('bad days are refused', r.status === 400);
+  r = await api('PUT', '/receivables/settings', clerk.token, { reminders_on: true });
+  ok('sales staff cannot change reminders', r.status === 403);
+  r = await api('PUT', '/receivables/settings', owner.token, { reminders_on: true, by_email: false, by_sms: false });
+  ok('a way to send is needed', r.status === 400 && /email, text or both/.test(r.message));
+  r = await api('PUT', '/receivables/settings', owner.token, { reminders_on: true, by_email: false, by_sms: true, before_days: 3, after_days: [14, 1, 7], note: 'Pay by MoMo to 0244 000 000.' });
+  ok('reminders switched on', r.success && r.data.reminders_on && r.data.after_days.join() === '1,7,14');
+
+  let sent0 = texts.length;
+  let run = await recv.runCustomerReminders(new Date());
+  const sentNow = texts.slice(sent0);
+  ok('one reminder per invoice, the latest step only', run.sent === 2 && run.skipped === 5 && sentNow.length === 2, JSON.stringify({ run, sentNow }));
+  ok('the late one says it is unpaid', sentNow.some((t) => /INV-\d+ has GHS 350\.00 unpaid/.test(t.message) && /10 days ago/.test(t.message)), JSON.stringify(sentNow));
+  ok('the coming one is a friendly reminder', sentNow.some((t) => /a reminder that invoice INV-\d+ \(GHS 300\.00\) is due/.test(t.message)));
+  const a1 = await M.Invoice.findById(invA).lean();
+  ok('earlier steps noted as skipped', a1.reminder_log.map((x) => `${x.step}:${x.sent ? 'sent' : x.reason}`).join() === 'before:skipped,after:1:skipped,after:7:sent', a1.reminder_log.map((x) => `${x.step}:${x.sent ? 'sent' : x.reason}`).join());
+  const c1 = await M.Invoice.findById(invC).lean();
+  ok('no phone on file is noted', c1.reminder_log.some((x) => x.step === 'after:14' && !x.sent && x.reason === 'no_phone'), JSON.stringify(c1.reminder_log));
+  sent0 = texts.length;
+  run = await recv.runCustomerReminders(new Date());
+  ok('running again sends nothing', run.sent === 0 && texts.length === sent0);
+
+  r = await api('PUT', `/receivables/invoices/${invB}/reminders`, accountant.token, { paused: true });
+  ok('reminders paused for one invoice', r.success && r.data.reminders_paused);
+  sent0 = texts.length;
+  run = await recv.runCustomerReminders(new Date(Date.now() + 5 * DAY));
+  ok('later: the late one gets its next step, the paused one nothing', run.sent === 1 && /INV-\d+ has GHS 350\.00 unpaid/.test(texts[texts.length - 1].message), JSON.stringify(texts.slice(sent0)));
+
+  sent0 = texts.length;
+  r = await api('POST', `/receivables/invoices/${invB}/remind`, accountant.token, { channel: 'sms' });
+  ok('a reminder sent by hand', r.success && texts.length === sent0 + 1);
+  ok('and logged with who sent it', (await M.Invoice.findById(invB).lean()).reminder_log.some((x) => x.step === 'manual' && x.by_name === 'Ama'));
+  r = await api('POST', `/receivables/invoices/${invC}/remind`, accountant.token, { channel: 'sms' });
+  ok('by hand to someone with no phone says so', r.status === 400 && /no phone/.test(r.message));
+  r = await api('GET', `/receivables/invoices?customer_id=${kwame._id}`, accountant.token);
+  ok('a customer\'s open invoices with their reminders', r.data.length === 2 && r.data[0].days_late === 10 && r.data[0].reminders.length >= 2 && r.data[1].reminders_paused);
+
+  // The customer's invoice link
+  const linkText = texts.find((t) => /\/i\/[A-Za-z0-9_-]{20,}/.test(t.message || ''));
+  const itoken = linkText.message.match(/\/i\/([A-Za-z0-9_-]{20,})/)[1];
+  r = await api('GET', `/invoice-link/${itoken}`);
+  ok('the customer opens their invoice', r.success && r.data.amount_due === 350 && r.data.amount_paid === 150 && r.data.payments.length === 1 && r.data.how_to_pay === 'Pay by MoMo to 0244 000 000.' && r.data.status === 'overdue', JSON.stringify(r).slice(0, 400));
+  ok('without anything internal', !JSON.stringify(r.data).includes(String(T)) && !('journal_entry_id' in r.data) && !('reminder_log' in r.data));
+  r = await api('GET', `/receivables/invoices/${invA}/link`, accountant.token);
+  ok('staff can copy the same link', r.data.link.endsWith(itoken));
+  ok('a made-up link finds nothing', (await api('GET', '/invoice-link/abcdefghijklmnopqrstuvwxyz')).status === 404);
+  ok('the link is not in ordinary invoice reads', !('public_token' in (await api('GET', `/invoices/${invA}`, owner.token)).data));
+
+  // Recurring invoices
+  const s0 = { start_date: '2027-01-31', frequency: 'monthly', every: 1 };
+  ok('month ends are kept: 31 Jan, 28 Feb, 31 Mar', [0, 1, 2].map((n) => recv.occurrence(s0, n).toISOString().slice(0, 10)).join() === '2027-01-31,2027-02-28,2027-03-31');
+  ok('every 2 weeks', recv.occurrence({ start_date: '2027-01-01', frequency: 'weekly', every: 2 }, 1).toISOString().slice(0, 10) === '2027-01-15');
+  ok('quarterly', recv.occurrence({ start_date: '2027-01-15', frequency: 'quarterly', every: 1 }, 2).toISOString().slice(0, 10) === '2027-07-15');
+  ok('a limit ends it', recv.nextAfter({ ...s0, max_count: 2 }, 2) === null && recv.nextAfter({ ...s0, end_date: '2027-02-28' }, 2) === null && !!recv.nextAfter({ ...s0, end_date: '2027-02-28' }, 1));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const rent = { customer_id: String(kwame._id), name: 'Shop rent', lines: [{ description: 'Monthly rent', quantity: 1, unit_price: 1000 }], frequency: 'monthly', due_days: 7, mode: 'send', send_by: 'sms' };
+  r = await api('POST', '/recurring-invoices', owner.token, { ...rent, start_date: '2020-01-01' });
+  ok('cannot start in the past', r.status === 400 && /past/.test(r.message));
+  r = await api('POST', '/recurring-invoices', clerk.token, { ...rent, start_date: today });
+  ok('sales staff cannot set one up', r.status === 403);
+  sent0 = texts.length;
+  const invCount = await M.Invoice.countDocuments({ tenant_id: T });
+  r = await api('POST', '/recurring-invoices', owner.token, { ...rent, start_date: today });
+  const rentId = r.data?.id;
+  ok('a monthly invoice set up, starting today', r.status === 201 && r.data.total === 1000 && r.data.customer_phone === '0244111222', JSON.stringify(r));
+  await sleep(1500);
+  const firstRent = await M.Invoice.findOne({ tenant_id: T, recurring_id: rentId }).lean();
+  ok('today\'s is made, sent and posted', !!firstRent && firstRent.status === 'sent' && !!firstRent.journal_entry_id && firstRent.total === 1000 && Math.round((firstRent.due_date - firstRent.issue_date) / DAY) === 7, JSON.stringify(firstRent).slice(0, 300));
+  ok('and the customer told by text', texts.slice(sent0).some((t) => /invoice INV-\d+ for GHS 1,000\.00 is due/.test(t.message)), JSON.stringify(texts.slice(sent0)));
+  r = await api('GET', `/recurring-invoices/${rentId}`, accountant.token);
+  ok('the schedule shows what it made and what comes next', r.data.count === 1 && r.data.invoices.length === 1 && r.data.upcoming.length === 3 && new Date(r.data.next_run) > new Date(), JSON.stringify(r.data).slice(0, 300));
+  await sleep(300);
+  ok('its maker is told', (await M.Notification.countDocuments({ event: 'recurring_invoice', user_id: owner.user._id })) >= 1);
+
+  // Two runs at once make one invoice.
+  await M.RecurringInvoice.updateOne({ _id: rentId }, { $set: { next_run: ago(0.1) } });
+  const n0 = await M.Invoice.countDocuments({ tenant_id: T, recurring_id: rentId });
+  await Promise.all([recv.runRecurring(), recv.runRecurring(), recv.runRecurring()]);
+  ok('three runs at once make one invoice', (await M.Invoice.countDocuments({ tenant_id: T, recurring_id: rentId })) === n0 + 1);
+
+  r = await api('POST', '/recurring-invoices', accountant.token, { customer_name: 'Gym Members Ltd', lines: [{ description: 'Membership', quantity: 3, unit_price: 50, tax_rate: 10 }], frequency: 'weekly', start_date: new Date(Date.now() + 7 * DAY).toISOString().slice(0, 10), mode: 'draft', max_count: 2 });
+  const gym = r.data;
+  ok('a weekly one starting next week, as drafts', r.status === 201 && gym.total === 165 && gym.status === 'active');
+  r = await api('POST', `/recurring-invoices/${gym.id}/run`, accountant.token);
+  ok('make the next one now', r.status === 201 && r.data.invoice.status === 'draft' && r.data.profile.count === 1);
+  r = await api('POST', `/recurring-invoices/${gym.id}/status`, accountant.token, { status: 'paused' });
+  ok('paused', r.data.status === 'paused');
+  const g0 = await M.Invoice.countDocuments({ tenant_id: T, recurring_id: gym.id });
+  await recv.runRecurring(new Date(Date.now() + 60 * DAY));
+  ok('a paused schedule makes nothing', (await M.Invoice.countDocuments({ tenant_id: T, recurring_id: gym.id })) === g0);
+  r = await api('POST', `/recurring-invoices/${gym.id}/status`, accountant.token, { status: 'active' });
+  ok('resumed', r.data.status === 'active' && new Date(r.data.next_run) >= new Date(today));
+  await recv.runRecurring(new Date(Date.now() + 60 * DAY));
+  const gymAfter = await M.RecurringInvoice.findById(gym.id).lean();
+  ok('it stops after its limit of 2', gymAfter.count === 2 && gymAfter.status === 'ended' && gymAfter.next_run === null, JSON.stringify(gymAfter));
+  r = await api('DELETE', `/recurring-invoices/${rentId}`, owner.token);
+  ok('one that made invoices is ended, not deleted', r.status === 400 && /End it/.test(r.message));
+  r = await api('POST', `/recurring-invoices/${rentId}/status`, owner.token, { status: 'ended' });
+  ok('ended', r.data.status === 'ended');
+  ok('the list shows both', (await api('GET', '/recurring-invoices', accountant.token)).data.length === 2);
 }
 
 main()
   .catch((err) => { fail++; console.error('FAIL crashed:', err); })
   .finally(async () => {
+    smsGateway.close();
     try { if (mongoose?.connection?.readyState === 1) { await mongoose.connection.dropDatabase(); await mongoose.disconnect(); } } catch {}
     server?.kill();
     console.log(`\n${pass} passed, ${fail} failed`);

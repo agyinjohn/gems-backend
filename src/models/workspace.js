@@ -185,6 +185,53 @@ quoteSchema.index({ public_token: 1 }, { unique: true, partialFilterExpression: 
 
 [announcementSchema, staffConversationSchema, staffMessageSchema, calendarEventSchema, companyDocumentSchema, quoteSchema].forEach(withJson);
 
+// ── Receivables: recurring invoices and customer reminders ───────────────────
+const recurringInvoiceSchema = new Schema({
+  tenant_id:      { type: Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
+  branch_id:      { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  name:           { type: String, default: '' },            // e.g. "Monthly retainer"
+  customer_id:    { type: Schema.Types.ObjectId, ref: 'Customer', default: null },
+  customer_name:  { type: String, required: true },
+  customer_email: { type: String, default: '' },
+  customer_phone: { type: String, default: '' },
+  lines:          [{ _id: false, description: String, quantity: Number, unit_price: Number, tax_rate: { type: Number, default: 0 }, total: Number }],
+  subtotal:       { type: Number, default: 0 },
+  tax_amount:     { type: Number, default: 0 },
+  total:          { type: Number, default: 0 },
+  notes:          { type: String, default: '' },
+  frequency:      { type: String, enum: ['weekly', 'monthly', 'quarterly', 'yearly'], default: 'monthly' },
+  every:          { type: Number, default: 1, min: 1, max: 12 },
+  start_date:     { type: Date, required: true },          // the first invoice date; later ones keep its day of the month
+  end_date:       { type: Date, default: null },
+  max_count:      { type: Number, default: null },
+  due_days:       { type: Number, default: 14 },
+  // draft: made for someone to check and send; send: sent and posted, and the customer told
+  mode:           { type: String, enum: ['draft', 'send'], default: 'draft' },
+  send_by:        { type: String, enum: ['none', 'email', 'sms'], default: 'email' },
+  status:         { type: String, enum: ['active', 'paused', 'ended'], default: 'active' },
+  next_run:       { type: Date, default: null },
+  count:          { type: Number, default: 0 },            // invoices made so far
+  last_invoice_id:{ type: Schema.Types.ObjectId, ref: 'Invoice', default: null },
+  last_run_at:    { type: Date, default: null },
+  last_error:     { type: String, default: '' },
+  created_by:     { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name:{ type: String, default: '' },
+}, { timestamps: true });
+recurringInvoiceSchema.index({ status: 1, next_run: 1 });
+withJson(recurringInvoiceSchema);
+
+const receivableSettingsSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true, unique: true },
+  reminders_on:{ type: Boolean, default: false },
+  by_email:    { type: Boolean, default: true },
+  by_sms:      { type: Boolean, default: false },
+  before_days: { type: Number, default: 3 },               // 0: no reminder before the due date
+  after_days:  { type: [Number], default: [1, 7, 14, 30] },
+  note:        { type: String, default: '' },              // e.g. how to pay: MoMo number, bank account
+  updated_by_name: { type: String, default: '' },
+}, { timestamps: true });
+withJson(receivableSettingsSchema);
+
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
@@ -192,5 +239,7 @@ module.exports = {
   CalendarEvent:     mongoose.model('CalendarEvent', calendarEventSchema),
   CompanyDocument:   mongoose.model('CompanyDocument', companyDocumentSchema),
   Quote:             mongoose.model('Quote', quoteSchema),
+  RecurringInvoice:  mongoose.model('RecurringInvoice', recurringInvoiceSchema),
+  ReceivableSettings: mongoose.model('ReceivableSettings', receivableSettingsSchema),
   withJson,
 };

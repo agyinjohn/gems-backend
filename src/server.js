@@ -105,6 +105,7 @@ server.listen(PORT, async () => {
   require('./utils/dailySummary').startDailySummary();
   require('./utils/dueAlerts').startDueAlerts();
   require('./controllers/calendarController').startCalendarReminders();
+  require('./services/receivablesService').startReceivables();
 
   console.log('');
   console.log('╔══════════════════════════════════════╗');

@@ -90,6 +90,25 @@ router.post('/quotes/:id/send', selling, quotes.sendQuote);
 router.post('/quotes/:id/decision', selling, quotes.recordDecision);
 router.post('/quotes/:id/convert', selling, quotes.convertQuote);
 router.post('/quotes/:id/duplicate', selling, quotes.duplicateQuote);
+// ── Receivables: who owes, statements, reminders, recurring invoices ─────────
+const recv = require('../controllers/receivablesController');
+router.get('/receivables', selling, recv.summary);
+router.get('/receivables/invoices', selling, recv.customerInvoices);
+router.get('/receivables/statement', selling, recv.statement);
+router.post('/receivables/statement/send', selling, recv.sendStatement);
+router.post('/receivables/invoices/:id/remind', selling, recv.remindNow);
+router.put('/receivables/invoices/:id/reminders', selling, recv.pauseReminders);
+router.get('/receivables/invoices/:id/link', selling, recv.shareLink);
+router.get('/receivables/settings', selling, recv.getSettings);
+router.put('/receivables/settings', selling, recv.putSettings);
+router.get('/recurring-invoices', selling, recv.listRecurring);
+router.post('/recurring-invoices', selling, recv.createRecurring);
+router.get('/recurring-invoices/:id', selling, recv.getRecurring);
+router.put('/recurring-invoices/:id', selling, recv.updateRecurring);
+router.delete('/recurring-invoices/:id', selling, recv.deleteRecurring);
+router.post('/recurring-invoices/:id/status', selling, recv.setRecurringStatus);
+router.post('/recurring-invoices/:id/run', selling, recv.runNow);
+router.get('/invoice-link/:token', limits.quoteLink, recv.publicInvoice);
 // The customer's own link: no sign-in, so rate-limited by address.
 router.get('/quote-link/:token', limits.quoteLink, quotes.publicQuote);
 router.post('/quote-link/:token/respond', limits.quoteLink, quotes.publicRespond);

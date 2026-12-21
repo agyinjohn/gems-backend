@@ -1464,6 +1464,7 @@ const invoiceSchema = new Schema({
   customer_id:    { type: Schema.Types.ObjectId, ref: 'Customer' },
   customer_name:  { type: String, required: true },
   customer_email: String,
+  customer_phone: String,
   issue_date:     { type: Date, default: Date.now },
   due_date:       { type: Date, required: true },
   lines:          [invoiceLineSchema],
@@ -1479,6 +1480,12 @@ const invoiceSchema = new Schema({
   order_id:       { type: Schema.Types.ObjectId, ref: 'Order' },
   project_id:     { type: Schema.Types.ObjectId, ref: 'Project' },
   quote_id:       { type: Schema.Types.ObjectId, ref: 'Quote', default: null },   // the quote it was made from
+  recurring_id:   { type: Schema.Types.ObjectId, ref: 'RecurringInvoice', default: null },
+  // The customer's private link to see the invoice, made the first time it is shared.
+  public_token:   { type: String, default: undefined, select: false },
+  // Payment reminders to the customer: each scheduled step once ('before', 'after:7'), and any sent by hand.
+  reminders_paused: { type: Boolean, default: false },
+  reminder_log:   [{ _id: false, step: String, at: Date, channel: String, sent: Boolean, reason: String, by_name: String }],
   // Progress billing. Construction valuations are cumulative — the gross value
   // of work certified in this application, before the client's retention is
   // withheld. `total` is what is actually due, i.e. work_value less retention.
@@ -1493,6 +1500,8 @@ const invoiceSchema = new Schema({
 invoiceSchema.index({ tenant_id: 1, invoice_number: 1 }, { unique: true });
 invoiceSchema.index({ tenant_id: 1, status: 1, issue_date: -1 });
 invoiceSchema.index({ tenant_id: 1, project_id: 1 });
+invoiceSchema.index({ public_token: 1 }, { unique: true, partialFilterExpression: { public_token: { $type: 'string' } } });
+invoiceSchema.index({ tenant_id: 1, customer_id: 1, issue_date: 1 });
 // The overdue reminder looks across every business at once.
 invoiceSchema.index({ status: 1, due_date: 1 });
 

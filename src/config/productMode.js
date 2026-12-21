@@ -9,6 +9,7 @@ const MODE = (process.env.PRODUCT_MODE || 'full').toLowerCase();
 const PUBLIC_PREFIXES = [
   '/site/',
   '/quote-link/',
+  '/invoice-link/',
   '/auth/',
   '/auth/login',
   '/auth/forgot-password',
@@ -37,7 +38,7 @@ const ALLOWED_BY_MODE = {
   accounting: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
     '/accounts', '/expenses', '/journal-entries', '/accounting/',
-    '/invoices', '/quotes', '/credit-notes', '/tax-rates', '/budgets',
+    '/invoices', '/quotes', '/receivables', '/recurring-invoices', '/credit-notes', '/tax-rates', '/budgets',
     '/payment-logs', '/users', '/roles', '/dashboard', '/audit-logs',
     '/approvals', '/reports/', '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents',
   ],
