@@ -10,9 +10,13 @@ const {
   Invoice, CreditNote, AccountingPeriod, VendorBill, BankReconciliation,
 } = require('../models');
 
-router.use(requireFeature('accounting'));
-router.use(authenticate);
-router.use(requireTenant);
+// This router is mounted at the root, so a bare router.use() here ran for
+// every request that reached it, not just accounting ones: the assets,
+// locations and support-chat routes declared after it were refused to any plan
+// without accounting, and signed in a second time. Scoped to its own paths, and
+// in the order the plan check needs (it reads the business sign-in loads).
+const OWN_PATHS = ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills'];
+router.use(OWN_PATHS, authenticate, requireTenant, requireFeature('accounting'));
 
 const CATEGORY_ACCOUNT_CODES = {
   office: '5200',
@@ -73,7 +77,8 @@ async function cashAccountBalance(tid, asOfDate, before = false) {
   const match = { tenant_id: tid, status: { $ne: 'voided' } };
   if (dateFilter) match.entry_date = dateFilter;
   const agg = await JournalEntry.aggregate([
-    { $match: match },
+    // Only entries that touch the account, found by index, rather than the whole ledger.
+    { $match: { ...match, 'lines.account_id': cashAcc._id } },
     { $unwind: '$lines' },
     { $match: { 'lines.account_id': cashAcc._id } },
     { $group: { _id: null, balance: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
@@ -92,12 +97,15 @@ async function glAccountActivity(tid, codes, from, to, direction = 'debit') {
     if (to) match.entry_date.$lte = new Date(to);
   }
   const rows = await JournalEntry.aggregate([
-    { $match: match },
+    // Only entries that touch the account, found by index, rather than the whole ledger.
+    { $match: { ...match, 'lines.account_id': { $in: ids } } },
     { $unwind: '$lines' },
     { $match: { 'lines.account_id': { $in: ids } } },
-    { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+    // Total per account first, then look up the few accounts.
+    { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+    { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
     { $unwind: '$acc' },
-    { $group: { _id: '$acc.code', name: { $first: '$acc.name' }, debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+    { $group: { _id: '$acc.code', name: { $first: '$acc.name' }, debit: { $sum: '$debit' }, credit: { $sum: '$credit' } } },
   ]);
   const items = rows.map((r) => {
     const amount = direction === 'debit' ? r.debit - r.credit : r.credit - r.debit;
@@ -210,7 +218,8 @@ router.put('/accounts/:id', authorize('business_owner', 'accountant'), async (re
 
   if (opening_balance !== undefined && opening_balance !== null && opening_balance !== '') {
     const jeBalances = await JournalEntry.aggregate([
-      { $match: { tenant_id: req.tenant_id, status: { $ne: 'voided' } } },
+      // Only entries that touch the account, found by index, rather than the whole ledger.
+      { $match: { tenant_id: req.tenant_id, status: { $ne: 'voided' }, 'lines.account_id': existing._id } },
       { $unwind: '$lines' },
       { $match: { 'lines.account_id': existing._id } },
       { $group: { _id: null, balance: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
@@ -242,7 +251,8 @@ router.patch('/accounts/:id/active', authorize('business_owner', 'accountant'), 
 
   if (!is_active) {
     const jeBalances = await JournalEntry.aggregate([
-      { $match: { tenant_id: req.tenant_id, status: { $ne: 'voided' } } },
+      // Only entries that touch the account, found by index, rather than the whole ledger.
+      { $match: { tenant_id: req.tenant_id, status: { $ne: 'voided' }, 'lines.account_id': account._id } },
       { $unwind: '$lines' },
       { $match: { 'lines.account_id': account._id } },
       { $group: { _id: null, balance: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
@@ -941,13 +951,15 @@ router.post('/accounting/periods/:id/year-end-close', authorize('business_owner'
   const jeBalances = await JournalEntry.aggregate([
     { $match: { tenant_id: req.tenant_id, status: { $ne: 'voided' }, entry_date: { $gte: period.start_date, $lte: period.end_date } } },
     { $unwind: '$lines' },
-    { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+    // Total per account first, then look up the few accounts.
+    { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+    { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
     { $unwind: '$acc' },
     { $match: { 'acc.type': { $in: ['revenue', 'expense'] } } },
     { $group: {
       _id: { id: '$acc._id', type: '$acc.type', code: '$acc.code' },
-      debit:  { $sum: '$lines.debit' },
-      credit: { $sum: '$lines.credit' },
+      debit:  { $sum: '$debit' },
+      credit: { $sum: '$credit' },
     }},
   ]);
 

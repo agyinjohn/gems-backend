@@ -264,10 +264,17 @@ async function gather(tenantId, { branchId = null, days = 30, now = new Date() }
   let ledger = null;
   if (!bid) {
     const { getGlBalanceMap } = require('./accountingService');
-    const [map, cashAcc] = await Promise.all([getGlBalanceMap(tid), Account.findOne({ tenant_id: tid, code: '1001' }).select('_id').lean()]);
-    if (Object.keys(map).length && cashAcc) {
+    // Only the accounts shown here, not the whole ledger; whether the business
+    // keeps a ledger at all is asked separately, as that is not the same thing.
+    const [map, cashAcc, hasLedger] = await Promise.all([
+      getGlBalanceMap(tid, null, ['1001', '2110', '1135', '2141', '2140']),
+      Account.findOne({ tenant_id: tid, code: '1001' }).select('_id').lean(),
+      JournalEntry.exists({ tenant_id: tid, status: { $ne: 'voided' } }),
+    ]);
+    if (hasLedger && cashAcc) {
       const out = await JournalEntry.aggregate([
-        { $match: { tenant_id: tid, status: 'posted', entry_date: { $gte: new Date(to.getTime() - 90 * MS_DAY), $lt: to } } },
+        // Only entries that touch the account, found by index, rather than the whole ledger.
+        { $match: { tenant_id: tid, status: 'posted', entry_date: { $gte: new Date(to.getTime() - 90 * MS_DAY), $lt: to }, 'lines.account_id': cashAcc._id } },
         { $unwind: '$lines' },
         { $match: { 'lines.account_id': cashAcc._id } },
         { $group: { _id: null, in: { $sum: '$lines.debit' }, out: { $sum: '$lines.credit' } } },
@@ -707,7 +714,10 @@ function analyse(data) {
     const gap = (new Date(c.last) - new Date(c.first)) / MS_DAY / (c.orders - 1);
     const since = Math.floor((now - new Date(c.last)) / MS_DAY);
     return { name: c.name || 'Unnamed customer', orders: c.orders, spend: round(c.spend), last_order: c.last, days_since: since, usual_gap: Math.round(gap) };
-  }).filter((c) => c.days_since >= Math.max(RULES.lapsedMinDays, 2 * c.usual_gap)).sort((a, b) => b.spend - a.spend);
+  // Ties on spend are settled by name, so the top ten do not change between
+  // two refreshes of the same data.
+  }).filter((c) => c.days_since >= Math.max(RULES.lapsedMinDays, 2 * c.usual_gap))
+    .sort((a, b) => b.spend - a.spend || String(a.name).localeCompare(String(b.name)));
   if (lapsed.length) {
     add({ id: 'lapsed_customers', area: 'customers', severity: 'warning', title: `${plural(lapsed.length, 'regular customer')} stopped buying`, detail: `${list(lapsed.map((c) => `${c.name} (${c.days_since} days since their last order)`))}. Together they spent ${money(sum(lapsed, (c) => c.spend))} in the past year. A call or an offer may bring them back.`, action: { label: 'Open customers', href: '/crm' } });
   }

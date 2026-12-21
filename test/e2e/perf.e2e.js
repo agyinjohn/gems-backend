@@ -48,7 +48,10 @@ async function main() {
   const hash = await bcrypt.hash(PASSWORD, 10);
   const now = Date.now();
 
-  const business = (name, extra) => M.Tenant.create({ business_name: name, slug: `${name.toLowerCase().replace(/\W/g, '')}-${now}`, email: `${name.length}-${now}@e2e-perf.test`, max_users: 99, ...extra });
+  const business = (name, extra) => {
+    const slug = `${name.toLowerCase().replace(/\W/g, '')}-${now}`;
+    return M.Tenant.create({ business_name: name, slug, email: `${slug}@e2e-perf.test`, max_users: 99, ...extra });
+  };
   const tenant = await business('Abena Stores', { plan: 'enterprise', subscription_status: 'active', subscription_expires_at: new Date(now + 30 * DAY) });
   const T = tenant._id;
   const main = await M.Branch.create({ tenant_id: T, name: 'Main', slug: 'main' });
@@ -161,6 +164,42 @@ async function main() {
   ok('expenses in a window are no longer a full scan', !p.includes('COLLSCAN') && p.some((s) => s.includes('expense_date')), p.join(' > '));
   p = await plan(M.Invoice.find({ status: { $in: ['sent', 'partially_paid'] }, due_date: { $lt: new Date() } }));
   ok('the overdue-invoice reminder across businesses uses an index', !p.includes('COLLSCAN'), p.join(' > '));
+
+  console.log('\n# Each router guards only its own paths');
+  for (const url of ['/assets', '/locations', '/asset-categories', '/chat/conversation']) {
+    r = await call(url, tok.starter);
+    ok(`a starter plan reaches ${url} (it was refused for lacking accounting)`, r.status === 200, `${r.status} ${r.message}`);
+  }
+  r = await call('/accounting/pl', tok.starter);
+  ok('…while accounting itself is still not in a starter plan', r.status === 403 && r.code === 'FEATURE_NOT_AVAILABLE' && r.feature === 'accounting', `${r.status} ${r.feature}`);
+  r = await call('/reports/sales', tok.starter);
+  ok('…and reports still are', r.status === 200, String(r.status));
+  const accounting = require(path.join(ROOT, 'src/services/accountingService'));
+  await accounting.seedChartOfAccounts(T);
+  const before = await M.AuditLog.countDocuments({ tenant_id: T });
+  r = await call('/accounting/pl', tok.owner);
+  ok('an accounting page opens for a plan that has it', r.status === 200, `${r.status} ${r.message}`);
+  await sleep(500); // the audit entry is written after the response goes out
+  let logged = await M.AuditLog.find({ tenant_id: T }).sort({ createdAt: 1 }).skip(before).lean();
+  ok('…signing in once, so it is audit-logged once rather than twice', logged.length === 1, String(logged.length));
+  ok('…as a financial report view, under its full path', logged[0]?.action === 'VIEW_FINANCIAL_REPORT' && logged[0]?.metadata?.path === '/accounting/pl', JSON.stringify(logged.map((l) => [l.action, l.metadata?.path])));
+  const before2 = await M.AuditLog.countDocuments({ tenant_id: T });
+  await call('/reports/sales', tok.owner);
+  await sleep(500);
+  logged = await M.AuditLog.find({ tenant_id: T }).sort({ createdAt: 1 }).skip(before2).lean();
+  ok('a report view is still audit-logged once, naming the report', logged.length === 1 && logged[0].action === 'VIEW_REPORT' && /\(sales\)/.test(logged[0].description), JSON.stringify(logged.map((l) => [l.action, l.description])));
+
+  console.log('\n# Asking the ledger for a few accounts');
+  await accounting.postSaleEntry({ tenantId: T, amount: 115, cogsAmount: 60, taxAmount: 15, reference: 'P-1', sourceId: new mongoose.Types.ObjectId() });
+  await accounting.postSaleEntry({ tenantId: T, amount: 230, cogsAmount: 90, taxAmount: 30, reference: 'P-2', sourceId: new mongoose.Types.ObjectId(), isCredit: true });
+  await accounting.postVendorBillEntry({ tenantId: T, amount: 575, taxAmount: 75, reference: 'P-3', sourceId: new mongoose.Types.ObjectId() });
+  const all = await accounting.getGlBalanceMap(T);
+  const some = await accounting.getGlBalanceMap(T, null, ['1001', '1110', '2001', '2110', '1135']);
+  const codes = ['1001', '1110', '2001', '2110', '1135'];
+  ok('the few accounts asked for balance exactly as in the whole ledger', codes.every((c) => (some[c]?.net || 0) === (all[c]?.net || 0)), JSON.stringify(codes.map((c) => [c, some[c]?.net, all[c]?.net])));
+  ok('…and nothing else is returned', Object.keys(some).every((c) => codes.includes(c)), Object.keys(some).join());
+  ok('…cash 115, owed by customers 230, owed to suppliers 575', some['1001']?.net === 115 && some['1110']?.net === 230 && some['2001']?.net === -575, JSON.stringify(some));
+  ok('an account with no entries is simply absent', Object.keys(await accounting.getGlBalanceMap(T, null, ['9999'])).length === 0);
 }
 
 main()

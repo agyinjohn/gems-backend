@@ -596,14 +596,16 @@ async function buildGlCashFlow(tenantId, from, to) {
   const [openingAgg, periodRows, ppeActivity, equityActivity] = await Promise.all([
     from
       ? JournalEntry.aggregate([
-        { $match: openingMatch },
+        // Only entries that touch the account, found by index, rather than the whole ledger.
+        { $match: { ...openingMatch, 'lines.account_id': cashAcc._id } },
         { $unwind: '$lines' },
         { $match: { 'lines.account_id': cashAcc._id } },
         { $group: { _id: null, balance: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
       ])
       : Promise.resolve([{ balance: 0 }]),
     JournalEntry.aggregate([
-      { $match: matchRange },
+      // Only entries that touch the account, found by index, rather than the whole ledger.
+      { $match: { ...matchRange, 'lines.account_id': cashAcc._id } },
       { $unwind: '$lines' },
       { $match: { 'lines.account_id': cashAcc._id } },
       { $group: { _id: '$source', net: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
@@ -611,18 +613,20 @@ async function buildGlCashFlow(tenantId, from, to) {
     JournalEntry.aggregate([
       { $match: periodEntryMatch },
       { $unwind: '$lines' },
-      { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+      { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+      { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
       { $unwind: '$acc' },
       { $match: { 'acc.code': '1210' } },
-      { $group: { _id: null, net: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
+      { $group: { _id: null, net: { $sum: { $subtract: ['$debit', '$credit'] } } } },
     ]),
     JournalEntry.aggregate([
       { $match: periodEntryMatch },
       { $unwind: '$lines' },
-      { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+      { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+      { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
       { $unwind: '$acc' },
       { $match: { 'acc.code': { $in: ['3001', '2210'] } } },
-      { $group: { _id: '$acc.code', name: { $first: '$acc.name' }, net: { $sum: { $subtract: ['$lines.credit', '$lines.debit'] } } } },
+      { $group: { _id: '$acc.code', name: { $first: '$acc.name' }, net: { $sum: { $subtract: ['$credit', '$debit'] } } } },
     ]),
   ]);
 
@@ -727,7 +731,7 @@ async function buildCashFlowView(tenantId, options = {}) {
   const asOf = range.to ? parseOptionalDate(range.to) : new Date();
   const asOfFilter = asOf ? new Date(asOf) : new Date();
   asOfFilter.setHours(23, 59, 59, 999);
-  const glMap = await getGlBalanceMap(tenantId, asOfFilter);
+  const glMap = await getGlBalanceMap(tenantId, asOfFilter, ['1001']);
   const glCashBalance = round2(glNet(glMap, '1001'));
   const computedClosing = round2(report.opening_balance + report.net_change);
 
@@ -904,7 +908,8 @@ async function buildVatReturnView(tenantId, options = {}) {
   }
 
   const outputPipeline = [
-    { $match: match },
+    // Only entries that touch the account, found by index, rather than the whole ledger.
+    { $match: { ...match, 'lines.account_id': vatPayable._id } },
     { $unwind: '$lines' },
     { $match: { 'lines.account_id': vatPayable._id } },
     {
@@ -918,7 +923,8 @@ async function buildVatReturnView(tenantId, options = {}) {
   ];
 
   const inputPipeline = vatInput ? [
-    { $match: match },
+    // Only entries that touch the account, found by index, rather than the whole ledger.
+    { $match: { ...match, 'lines.account_id': vatInput._id } },
     { $unwind: '$lines' },
     { $match: { 'lines.account_id': vatInput._id } },
     {
@@ -948,7 +954,7 @@ async function buildVatReturnView(tenantId, options = {}) {
   const asOf = range.to ? parseOptionalDate(range.to) : new Date();
   const asOfFilter = asOf ? new Date(asOf) : new Date();
   asOfFilter.setHours(23, 59, 59, 999);
-  const glMap = await getGlBalanceMap(tenantId, asOfFilter);
+  const glMap = await getGlBalanceMap(tenantId, asOfFilter, ['2110', '1135']);
   const gl_vat_payable = round2(-glNet(glMap, '2110'));
   const gl_vat_input = round2(glNet(glMap, '1135'));
 
@@ -1153,19 +1159,34 @@ async function buildPeriodsView(tenantId) {
   };
 }
 
-async function getGlBalanceMap(tenantId, asOf = null) {
+/**
+ * Balance of every account, or only of `codes` when given. A caller that
+ * wants one figure (cash, what is owed, VAT) should name it: the whole ledger
+ * is then not read, only the entries that touch those accounts.
+ */
+async function getGlBalanceMap(tenantId, asOf = null, codes = null) {
   const match = { tenant_id: tenantId, status: { $ne: 'voided' } };
   if (asOf) match.entry_date = { $lte: asOf };
+  let only = null;
+  if (codes) {
+    only = (await Account.find({ tenant_id: tenantId, code: { $in: codes } }).select('_id').lean()).map((a) => a._id);
+    if (!only.length) return {};
+    match['lines.account_id'] = { $in: only };
+  }
   const rows = await JournalEntry.aggregate([
     { $match: match },
     { $unwind: '$lines' },
-    { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+    ...(only ? [{ $match: { 'lines.account_id': { $in: only } } }] : []),
+    // Total per account first, then look up the few accounts. Looking one up
+    // for every ledger line made each report take seconds on a busy business.
+    { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+    { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
     { $unwind: '$acc' },
     {
       $group: {
         _id: { code: '$acc.code', type: '$acc.type', name: '$acc.name', is_group: '$acc.is_group' },
-        debit: { $sum: '$lines.debit' },
-        credit: { $sum: '$lines.credit' },
+        debit: { $sum: '$debit' },
+        credit: { $sum: '$credit' },
       }
     },
   ]);
@@ -1414,10 +1435,13 @@ async function buildGlPl(tenantId, from, to) {
   const rows = await JournalEntry.aggregate([
     { $match: match },
     { $unwind: '$lines' },
-    { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+    // Total per account first, then look up the few accounts. Looking one up
+    // for every ledger line made each report take seconds on a busy business.
+    { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+    { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
     { $unwind: '$acc' },
     { $match: { 'acc.type': { $in: ['revenue', 'expense'] }, 'acc.is_group': { $ne: true } } },
-    { $group: { _id: { type: '$acc.type', code: '$acc.code', name: '$acc.name' }, debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
+    { $group: { _id: { type: '$acc.type', code: '$acc.code', name: '$acc.name' }, debit: { $sum: '$debit' }, credit: { $sum: '$credit' } } },
   ]);
 
   let revenue = 0;
@@ -1547,13 +1571,21 @@ async function buildGlMonthlyRevenueInRange(tenantId, from, to) {
   const rows = await JournalEntry.aggregate([
     { $match: match },
     { $unwind: '$lines' },
-    { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+    // Total per account first, then look up the few accounts. Looking one up
+    // for every ledger line made each report take seconds on a busy business.
+    {
+      $group: {
+        _id: { account: '$lines.account_id', month: { $month: '$entry_date' }, year: { $year: '$entry_date' } },
+        revenue: { $sum: { $subtract: ['$lines.credit', '$lines.debit'] } },
+      }
+    },
+    { $lookup: { from: 'accounts', localField: '_id.account', foreignField: '_id', as: 'acc' } },
     { $unwind: '$acc' },
     { $match: { 'acc.type': 'revenue', 'acc.is_group': { $ne: true } } },
     {
       $group: {
-        _id: { month: { $month: '$entry_date' }, year: { $year: '$entry_date' } },
-        revenue: { $sum: { $subtract: ['$lines.credit', '$lines.debit'] } },
+        _id: { month: '$_id.month', year: '$_id.year' },
+        revenue: { $sum: '$revenue' },
       }
     },
     { $sort: { '_id.year': 1, '_id.month': 1 } },
@@ -1591,9 +1623,11 @@ async function buildOrdersPl(tenantId, from, to) {
     // Falls back to subtotal only when no movements exist (e.g. service-only orders).
     StockMovement.aggregate([
       { $match: { tenant_id: tenantId, type: 'sale', ...(from || to ? { createdAt: match.createdAt } : {}) } },
-      { $lookup: { from: 'products', localField: 'product_id', foreignField: '_id', as: 'product' } },
+      // Units per product first, then one lookup per product rather than per movement.
+      { $group: { _id: '$product_id', units: { $sum: { $abs: '$quantity' } } } },
+      { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'product' } },
       { $unwind: '$product' },
-      { $group: { _id: null, cogs: { $sum: { $multiply: [{ $abs: '$quantity' }, '$product.cost_price'] } } } },
+      { $group: { _id: null, cogs: { $sum: { $multiply: ['$units', '$product.cost_price'] } } } },
     ]),
     Expense.aggregate([
       { $match: expMatch },
@@ -1702,13 +1736,21 @@ async function buildGlMonthlyRevenue(tenantId, months = 6) {
   const rows = await JournalEntry.aggregate([
     { $match: { tenant_id: tenantId, status: { $ne: 'voided' }, entry_date: { $gte: start } } },
     { $unwind: '$lines' },
-    { $lookup: { from: 'accounts', localField: 'lines.account_id', foreignField: '_id', as: 'acc' } },
+    // Total per account first, then look up the few accounts. Looking one up
+    // for every ledger line made each report take seconds on a busy business.
+    {
+      $group: {
+        _id: { account: '$lines.account_id', month: { $month: '$entry_date' }, year: { $year: '$entry_date' } },
+        revenue: { $sum: { $subtract: ['$lines.credit', '$lines.debit'] } },
+      }
+    },
+    { $lookup: { from: 'accounts', localField: '_id.account', foreignField: '_id', as: 'acc' } },
     { $unwind: '$acc' },
     { $match: { 'acc.type': 'revenue', 'acc.is_group': { $ne: true } } },
     {
       $group: {
-        _id: { month: { $month: '$entry_date' }, year: { $year: '$entry_date' } },
-        revenue: { $sum: { $subtract: ['$lines.credit', '$lines.debit'] } },
+        _id: { month: '$_id.month', year: '$_id.year' },
+        revenue: { $sum: '$revenue' },
       }
     },
     { $sort: { '_id.year': 1, '_id.month': 1 } },
@@ -1835,7 +1877,7 @@ async function buildReceivablesView(tenantId, options = {}) {
     rows = rows.filter((r) => r.aging_bucket === agingFilter);
   }
 
-  const glMap = await getGlBalanceMap(tenantId);
+  const glMap = await getGlBalanceMap(tenantId, null, ['1110']);
   const glAr = round2(glNet(glMap, '1110'));
   const invoiceTotal = round2(rows.reduce((s, r) => s + parseFloat(r.amount_due || 0), 0));
   const aging = buildArAging(rows);
@@ -1875,7 +1917,8 @@ async function buildPayablesView(tenantId, options = {}) {
   }
 
   const lines = await JournalEntry.aggregate([
-    { $match: { tenant_id: tenantId, status: { $ne: 'voided' } } },
+    // Only entries that touch the account, found by index, rather than the whole ledger.
+    { $match: { tenant_id: tenantId, status: { $ne: 'voided' }, 'lines.account_id': apAccount._id } },
     { $unwind: '$lines' },
     { $match: { 'lines.account_id': apAccount._id } },
     {
@@ -1999,7 +2042,7 @@ async function buildPayablesView(tenantId, options = {}) {
 
   rows.sort((a, b) => new Date(b.entry_date) - new Date(a.entry_date));
 
-  const glMap = await getGlBalanceMap(tenantId);
+  const glMap = await getGlBalanceMap(tenantId, null, ['2001']);
   const glAp = round2(-glNet(glMap, '2001'));
   const totalOutstanding = round2(rows.reduce((s, r) => s + r.outstanding, 0));
   const agingRows = rows.map((r) => ({ amount_due: r.outstanding, due_date: r.due_date }));
@@ -2434,7 +2477,7 @@ function buildReconciliationSessionPayload(body = {}, account) {
 
 async function buildReconciliationView(tenantId) {
   const cashAccount = await getCashAccount(tenantId);
-  const glMap = cashAccount ? await getGlBalanceMap(tenantId) : {};
+  const glMap = cashAccount ? await getGlBalanceMap(tenantId, null, [cashAccount.code]) : {};
   const glBalance = cashAccount ? round2(glNet(glMap, cashAccount.code)) : 0;
 
   const sessions = await BankReconciliation.find({ tenant_id: tenantId })
@@ -2494,7 +2537,7 @@ async function executeBankReconciliation(tenantId, options = {}) {
   const periodTo = to || inferred.to;
 
   const glLines = await getCashGlLines(tenantId, cashAccount._id, { from: periodFrom, to: periodTo });
-  const glMap = await getGlBalanceMap(tenantId);
+  const glMap = await getGlBalanceMap(tenantId, null, [cashAccount.code]);
   const glBookBalance = round2(glNet(glMap, cashAccount.code));
 
   const { matched, unmatchedBank, unmatchedGl } = runBankReconciliationMatch(bankLines, glLines);
