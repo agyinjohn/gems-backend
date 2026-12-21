@@ -174,5 +174,130 @@ ok('daily series covers the period', analyse(base()).sections.sales.daily.length
   ok('each day carries the same day of the previous period', d.at(-1).revenue === 70 && d.at(-1).before === 40, JSON.stringify(d.at(-1)));
 }
 
+// ── money in, wherever it is earned ──
+{
+  const inc = (rows) => rows.map(([source, amount]) => ({ source, amount, count: 1 }));
+  r = analyse(base({ income: { now: inc([['pos', 4000], ['job', 3000], ['project', 2000], ['service', 1000]]), before: inc([['pos', 5000], ['job', 1000]]) } }));
+  ok('takings count orders, invoices and recorded money', r.headline.revenue === 10000 && r.sections.income.by_source.length === 4, JSON.stringify(r.headline));
+  ok('…compared with the period before: +66.7%', r.headline.revenue_change === 66.7 && find(r, 'revenue_up'));
+  ok('each source labelled, biggest first, with its share', r.sections.income.by_source[0].label === 'Till' && r.sections.income.by_source[0].share === 40 && r.sections.income.by_source.find((x) => x.source === 'job').label === 'Job invoices');
+  r = analyse(base({ totals: { now: { revenue: 0, orders: 0, refunds: 0, discounts: 0 }, before: { revenue: 0, orders: 0, refunds: 0, discounts: 0 } }, income: { now: inc([['invoice', 5000]]), before: inc([['invoice', 5000]]) } }));
+  ok('a business that only invoices is not told it has no sales', !ids(r).includes('no_sales') && r.headline.revenue === 5000);
+}
+
+// ── money out ──
+{
+  const { payrollFor } = require('../src/services/insightsService');
+  const nov = { year: 2026, month: 11, cost: 3000 };
+  ok('payroll spread over its days: 10 of November\'s 30', Math.round(payrollFor([nov], new Date('2026-11-21T00:00:00Z'), new Date('2026-12-01T00:00:00Z'))) === 1000);
+  ok('…and none outside it', payrollFor([nov], new Date('2026-12-01T00:00:00Z'), NOW) === 0);
+  r = analyse(base({ expenses: { now: [{ _id: 'Rent', amount: 1000 }], before: [] }, bills: { now: { amount: 500, count: 1 }, before: { amount: 0, count: 0 } }, payrollMonths: [{ year: 2026, month: 12, cost: 3100 }, { year: 2026, month: 11, cost: 3000 }] }));
+  // 21 Nov 12:00 to 21 Dec 12:00: 9.5 days of November and 20.5 of December.
+  ok('net takes off expenses, bills and the period\'s pay', r.headline.net === 10000 - 1000 - 500 - 950 - 2050, String(r.headline.net));
+  ok('bills and payroll listed among costs', ['Supplier bills', 'Payroll'].every((c) => r.sections.money.expense_categories.some((x) => x.category === c)));
+}
+
+// ── what sold: services and bundles ──
+{
+  const cat = [
+    { _id: 's1', name: 'Logo design', item_type: 'service', cost_price: 500, price: 1000 },
+    { _id: 'p1', name: 'Rice', cost_price: 30, price: 50, stock_qty: 10, createdAt: ago(10) },
+    { _id: 'p2', name: 'Oil', cost_price: 10, price: 20, stock_qty: 10, createdAt: ago(10) },
+    { _id: 'b1', name: 'Pack', item_type: 'bundle', cost_price: 0, price: 150, bundle_items: [{ product_id: 'p1', quantity: 2 }, { product_id: 'p2', quantity: 1 }] },
+  ];
+  r = analyse(base({ catalog: cat, products: { now: [{ _id: 's1', name: 'Logo design', units: 2, revenue: 2000 }, { _id: 'b1', name: 'Pack', units: 10, revenue: 1500 }], before: [] } }));
+  const tp = Object.fromEntries(r.sections.sales.top_products.map((x) => [x.name, x]));
+  ok('a service costs nothing: all profit, not missing a cost', tp['Logo design'].profit === 2000 && !/Logo/.test(find(r, 'missing_cost')?.detail || ''));
+  ok('a bundle costs its parts: 10 × 70', tp.Pack.profit === 800, JSON.stringify(tp.Pack));
+  ok('services and bundles are not stock to run out of', r.sections.stock.items === 2);
+}
+
+// ── stock written off ──
+r = analyse(base({ catalog: [{ _id: 'p1', name: 'Milk', cost_price: 20, price: 30, stock_qty: 5, createdAt: ago(10) }], losses: [{ _id: 'p1', qty: 15, notes: ['expired'] }] }));
+ok('300 of milk written off: flagged with the reason', find(r, 'stock_losses')?.severity === 'warning' && r.sections.stock.losses[0].notes[0] === 'expired' && r.sections.stock.loss_total === 300);
+r = analyse(base({ catalog: [{ _id: 'p1', name: 'Milk', cost_price: 20, price: 30, stock_qty: 5, createdAt: ago(10) }], losses: [{ _id: 'p1', qty: 2, notes: [] }] }));
+ok('a small write-off is not', !ids(r).includes('stock_losses'));
+
+// ── service work ──
+{
+  const req = (n, quote, made, decided) => ({ order_number: `SR-${n}`, customer_name: `C${n}`, quote_status: quote, status: 'pending', createdAt: ago(made), updatedAt: ago(decided ?? made) });
+  r = analyse(base({
+    requests: [req(1, 'accepted', 20, 15), req(2, 'declined', 20, 15), req(3, 'declined', 20, 15), req(4, 'declined', 20, 15), req(5, 'declined', 20, 15), req(6, 'quoted', 3)],
+    quotesWaiting: [{ order_number: 'SR-7', customer_name: 'Akosua', createdAt: ago(5) }, { order_number: 'SR-8', customer_name: 'Kweku', createdAt: ago(1) }],
+    openJobs: [
+      { code: 'J1', title: 'Banners', status: 'done', completed_date: ago(6), items: [{ total: 800 }], createdAt: ago(9) },
+      { code: 'J2', title: 'Flyers', status: 'done', completed_date: ago(1), items: [{ total: 300 }], createdAt: ago(3) },
+      { code: 'J3', title: 'Repair', status: 'in_progress', due_date: ago(4), items: [], createdAt: ago(10) },
+    ],
+  }));
+  ok('quote acceptance: 1 of 5, warned', r.sections.work.requests.quote_rate === 20 && find(r, 'quotes_declined'));
+  ok('Akosua waiting 5 days for a price; Kweku not yet', /Akosua/.test(find(r, 'quotes_waiting')?.detail || '') && !/Kweku/.test(find(r, 'quotes_waiting').detail) && find(r, 'quotes_waiting').severity === 'warning');
+  ok('finished job not invoiced after 6 days: 800', /800/.test(find(r, 'jobs_unbilled')?.title || '') && r.sections.work.jobs.unbilled.length === 1);
+  ok('a job past its date', /J3/.test(find(r, 'jobs_late')?.detail || ''));
+  ok('work shows as a section', r.present.work === true && analyse(base()).present.work === false);
+}
+
+// ── projects and contracts ──
+{
+  const fin = (o) => ({ budget: 100000, forecast_cost: 80000, is_over_budget: false, effective_contract: 150000, margin_to_date: 10000, invoiced: 50000, received: 40000, unbilled: 0, ...o });
+  r = analyse(base({ projects: [
+    { code: 'P1', name: 'Clinic', start_date: ago(30), planned_end_date: new Date(NOW.getTime() + 60 * DAY), progress_pct: 30, financials: fin({ forecast_cost: 120000, is_over_budget: true }) },
+    { code: 'P2', name: 'School', start_date: ago(30), planned_end_date: new Date(NOW.getTime() + 60 * DAY), progress_pct: 30, financials: fin({ unbilled: 25000 }) },
+  ] }));
+  ok('over budget: critical, with the figures', find(r, 'projects_over_budget')?.severity === 'critical' && /P1/.test(find(r, 'projects_over_budget').detail) && !/P2/.test(find(r, 'projects_over_budget').detail));
+  ok('work done not billed', /25,000|25000/.test(find(r, 'projects_unbilled')?.title || ''), find(r, 'projects_unbilled')?.title);
+  const ms = (label, amount, due, status = 'pending') => ({ label, amount, due_date: due, status });
+  r = analyse(base({ contracts: [
+    { contract_number: 'C1', title: 'Cleaning', customer_name: 'Bank', value: 60000, end_date: new Date(NOW.getTime() + 20 * DAY), auto_renew: false, payment_schedule: [ms('Q3', 15000, ago(10)), ms('Q4', 15000, new Date(NOW.getTime() + 5 * DAY)), ms('Q2', 15000, ago(100), 'paid')] },
+    { contract_number: 'C2', title: 'Security', value: 30000, end_date: new Date(NOW.getTime() + 20 * DAY), auto_renew: true, payment_schedule: [] },
+  ] }));
+  ok('contract payment overdue: critical', find(r, 'contract_payments_overdue')?.severity === 'critical' && /Q3/.test(find(r, 'contract_payments_overdue').detail));
+  ok('…one coming due', /Q4/.test(find(r, 'contract_payments_due')?.detail || ''));
+  ok('ending without auto-renew; the one that renews is not raised', /C1/.test(find(r, 'contracts_ending')?.detail || '') && !/C2/.test(find(r, 'contracts_ending').detail));
+}
+
+// ── owed, both ways, and cash ──
+r = analyse(base({
+  invoices: [
+    { customer_name: 'A', amount_due: 100, due_date: new Date(NOW.getTime() + 5 * DAY) },
+    { customer_name: 'B', amount_due: 200, due_date: ago(10) },
+    { customer_name: 'C', amount_due: 400, due_date: ago(100) },
+  ],
+  payables: [{ bill_number: 'B1', vendor_name: 'Cement Co', amount_due: 900, due_date: ago(5) }, { bill_number: 'B2', vendor_name: 'Paper Ltd', amount_due: 100, due_date: new Date(NOW.getTime() + 9 * DAY) }],
+  supplierOrders: [{ po_number: 'PO-1', total_cost: 500, amount_paid: 200, supplier_id: { name: 'Rice Mill' } }],
+}));
+const age = Object.fromEntries(r.sections.money.owed_to_you.ageing.map((a) => [a.label, a.amount]));
+ok('what customers owe, by how late', age['Not yet due'] === 100 && age['1–30 days late'] === 200 && age['Over 90 days'] === 400 && r.headline.owed_to_you === 700);
+ok('what you owe: bills and unpaid goods', r.headline.you_owe === 1300 && r.sections.money.you_owe.items[0].name === 'Cement Co');
+ok('late supplier bill flagged, the one not yet due is not', /Cement/.test(find(r, 'bills_overdue')?.detail || '') && !/Paper/.test(find(r, 'bills_overdue').detail));
+r = analyse(base({ ledger: { cash: 5000, cash_in_90: 6000, cash_out_90: 15000, vat_due: 800, paye_due: 300, ssnit_due: 0 } }));
+ok('cash lasts under 2 months at this rate: 5000 / 3000', find(r, 'cash_runway')?.severity === 'warning' && r.sections.money.cash.runway_months === 1.7, JSON.stringify(r.sections.money.cash));
+ok('tax held: VAT and PAYE, not a zero SSNIT', /VAT/.test(find(r, 'taxes_due')?.detail || '') && !/SSNIT/.test(find(r, 'taxes_due').detail) && r.headline.cash === 5000);
+r = analyse(base({ ledger: { cash: 50000, cash_in_90: 6000, cash_out_90: 15000, vat_due: 0, paye_due: 0, ssnit_due: 0 } }));
+ok('plenty of cash: no warning, no tax note', !ids(r).includes('cash_runway') && !ids(r).includes('taxes_due'));
+ok('no ledger, no cash figure', analyse(base()).headline.cash === null && analyse(base()).sections.money.cash === null);
+
+// ── customers ──
+{
+  const lead = (title, stage, value, ago_, follow) => ({ title, stage, value, updatedAt: ago(ago_), createdAt: ago(60), next_followup: follow });
+  r = analyse(base({ leads: [
+    lead('Hotel fit-out', 'proposal', 40000, 5, ago(3)), lead('Office', 'new', 1000, 5, new Date(NOW.getTime() + 3 * DAY)),
+    lead('W1', 'won', 5000, 10), lead('L1', 'lost', 1, 10), lead('L2', 'lost', 1, 10), lead('L3', 'lost', 1, 10), lead('L4', 'lost', 1, 10), lead('L5', 'lost', 1, 10),
+  ] }));
+  ok('lead past its follow-up date', /Hotel/.test(find(r, 'leads_followup')?.detail || '') && !/Office/.test(find(r, 'leads_followup').detail));
+  ok('1 of 6 closed leads won: warned', r.sections.customers.leads.win_rate === 17 && find(r, 'lead_win_rate')?.severity === 'warning');
+  r = analyse(base({ online: [{ _id: 'paid', amount: 2000, count: 10 }, { _id: 'failed', amount: 600, count: 3 }] }));
+  ok('600 of online orders never paid', find(r, 'checkouts_unpaid') && r.sections.customers.online.unpaid === 600);
+  r = analyse(base({ catalog: [{ _id: 'p1', name: 'Shirt', cost_price: 1, price: 2 }], reviews: [{ product_id: 'p1', rating: 1, customer_name: 'Ama', body: 'Tore' }, { product_id: 'p1', rating: 2 }, { product_id: 'p1', rating: 5 }] }));
+  ok('reviews average 2.7: names the product', find(r, 'reviews_low') && /Shirt/.test(find(r, 'reviews_low').detail) && r.sections.customers.reviews.average === 2.7);
+}
+
+// ── staff attendance ──
+r = analyse(base({ attendance: [{ _id: 'present', days: 80 }, { _id: 'absent', days: 15 }, { _id: 'half_day', days: 10 }] }));
+ok('absence 19%: flagged', find(r, 'absence_high') && r.sections.staff.attendance.absence_rate === 19);
+r = analyse(base({ attendance: [{ _id: 'present', days: 95 }, { _id: 'absent', days: 5 }] }));
+ok('absence 5%: not', !ids(r).includes('absence_high'));
+ok('every new finding says where to act', analyse(base({ ledger: { cash: -10, cash_in_90: 0, cash_out_90: 0, vat_due: 0, paye_due: 0, ssnit_due: 0 } })).findings.every((x) => x.action?.href && x.area));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;
