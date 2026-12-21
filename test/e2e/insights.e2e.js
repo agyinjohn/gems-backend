@@ -16,8 +16,7 @@ const DB = `gems_e2e_insights_${Date.now()}`;
 const MONGO_URI = BASE_URI.replace(/\/(\?|$)/, `/${DB}$1`);
 const PORT = 5900 + Math.floor(Math.random() * 90);
 const API = `http://127.0.0.1:${PORT}/api`;
-// Made up each run: these users live in a throwaway database.
-const PASSWORD = `Aa1!${require('crypto').randomBytes(9).toString('hex')}`;
+const PASSWORD = require('./throwawayLogin')();
 const DAY = 86400000;
 
 let pass = 0; let fail = 0;
