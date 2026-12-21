@@ -348,14 +348,14 @@ function analyse(data) {
   // ── money and customers ────────────────────────────────────────────────────
   if (T.revenue || expensesNow) {
     if (net < 0) {
-      add({ id: 'losing_money', area: 'money', severity: 'critical', title: `Spending more than you earn: ${money(net)}`, detail: `${money(T.revenue)} in sales, less ${money(cogs)} for the goods and ${money(expensesNow)} in expenses${uncosted.length ? ' (products without a cost price count as free here)' : ''}.`, action: { label: 'See expenses', href: '/accounting/expenses' } });
+      add({ id: 'losing_money', area: 'money', severity: 'critical', title: `Spending more than you earn: ${money(net)}`, detail: `${money(T.revenue)} in sales, less ${money(cogs)} for the goods and ${money(expensesNow)} in expenses${uncosted.length ? ' (products without a cost price count as free here)' : ''}.`, action: { label: 'See expenses', href: '/payment-logs?view=expenses' } });
     } else if (T.revenue) {
       add({ id: 'profit', area: 'money', severity: 'good', title: `${money(net)} left after costs`, detail: `${money(T.revenue)} in sales, less ${money(cogs)} for the goods and ${money(expensesNow)} in expenses.`, action: { label: 'Profit and loss', href: '/accounting/pl' } });
     }
   }
   const expenseChange = pct(expensesNow, expensesBefore);
   if (expenseChange !== null && expenseChange - (revenueChange ?? 0) >= RULES.expenseGap && expensesNow > 0) {
-    add({ id: 'expenses_outpacing', area: 'money', severity: 'warning', title: `Expenses grew ${expenseChange}%, faster than sales`, detail: `Expenses ${money(expensesBefore)} → ${money(expensesNow)} while sales moved ${revenueChange ?? 0}%. If this continues, profit shrinks.`, action: { label: 'See expenses', href: '/accounting/expenses' } });
+    add({ id: 'expenses_outpacing', area: 'money', severity: 'warning', title: `Expenses grew ${expenseChange}%, faster than sales`, detail: `Expenses ${money(expensesBefore)} → ${money(expensesNow)} while sales moved ${revenueChange ?? 0}%. If this continues, profit shrinks.`, action: { label: 'See expenses', href: '/payment-logs?view=expenses' } });
   }
   const categories = data.expenses.now.map((e) => {
     const was = data.expenses.before.find((x) => x._id === e._id)?.amount || 0;
@@ -363,7 +363,7 @@ function analyse(data) {
   }).sort((a, b) => b.now - a.now);
   const jumps = categories.filter((c) => c.before > 0 && c.change >= RULES.categoryJump && c.now - c.before >= expensesNow * RULES.categoryShare);
   if (jumps.length) {
-    add({ id: 'expense_jump', area: 'money', severity: 'warning', title: `${list(jumps.map((c) => c.category))} spending jumped`, detail: jumps.map((c) => `${c.category}: ${money(c.before)} → ${money(c.now)} (+${c.change}%)`).join('. ') + '.', action: { label: 'See expenses', href: '/accounting/expenses' } });
+    add({ id: 'expense_jump', area: 'money', severity: 'warning', title: `${list(jumps.map((c) => c.category))} spending jumped`, detail: jumps.map((c) => `${c.category}: ${money(c.before)} → ${money(c.now)} (+${c.change}%)`).join('. ') + '.', action: { label: 'See expenses', href: '/payment-logs?view=expenses' } });
   }
 
   const overdue = data.invoices.filter((i) => i.due_date && new Date(i.due_date) < now);

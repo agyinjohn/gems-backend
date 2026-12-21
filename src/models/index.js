@@ -797,7 +797,7 @@ const journalEntrySchema = new Schema({
   description:  { type: String, required: true },
   total_debit:  { type: Number, default: 0 },
   total_credit: { type: Number, default: 0 },
-  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill'], default: 'manual' },
+  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill','receipt'], default: 'manual' },
   source_id:    Schema.Types.ObjectId,
   entry_date:   { type: Date, default: Date.now },
   lines:        [journalLineSchema],
@@ -830,7 +830,34 @@ const expenseSchema = new Schema({
   project_id:   { type: Schema.Types.ObjectId, ref: 'Project' },
   journal_entry_id:  { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   created_by:        { type: Schema.Types.ObjectId, ref: 'User' },
+  method:            { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'] },
+  approved_by:       { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
+
+// EXPENSE REQUEST — an expense a manager recorded, waiting for the owner or
+// accountant. It only becomes an Expense (and so reaches reports, the
+// dashboard and the ledger) once approved, so nothing that totals expenses
+// has to know about pending ones.
+const expenseRequestSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:    { type: Schema.Types.ObjectId, ref: 'Branch' },
+  title:        { type: String, required: true, maxlength: 200 },
+  category:     { type: String, default: 'other' },
+  amount:       { type: Number, required: true },
+  description:  { type: String, maxlength: 2000 },
+  expense_date: { type: Date, default: Date.now },
+  method:       { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'], default: 'cash' },
+  receipt:      { file: String, mime_type: String, name: String },
+  status:       { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+  created_by:   { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  created_by_name: String,
+  reviewed_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+  reviewed_by_name: String,
+  reviewed_at:  Date,
+  review_note:  { type: String, maxlength: 500 },
+  expense_id:   { type: Schema.Types.ObjectId, ref: 'Expense' },
+}, { timestamps: true });
+expenseRequestSchema.index({ tenant_id: 1, status: 1, createdAt: -1 });
 
 // DEPARTMENT
 const departmentSchema = new Schema({
@@ -1138,17 +1165,29 @@ billingTransactionSchema.index({ tenant_id: 1, createdAt: -1 });
 // PAYMENT LOG
 const paymentLogSchema = new Schema({
   tenant_id:      { type: Schema.Types.ObjectId, ref: 'Tenant' },
-  source:         { type: String, enum: ['storefront','pos','internal_order','purchase_order','payroll'], required: true },
+  // 'received' = money taken by hand outside the till or store (a service
+  // paid in cash, a deposit), recorded on the Payments page.
+  source:         { type: String, enum: ['storefront','pos','internal_order','purchase_order','payroll','received'], required: true },
   reference:      { type: String, required: true },
   amount:         { type: Number, required: true },
   currency:       { type: String, default: 'GHS' },
-  method:         { type: String, enum: ['paystack','cash','mobile_money','bank_transfer','card','manual'], default: 'manual' },
-  status:         { type: String, enum: ['success','failed','pending','refunded'], default: 'success' },
+  method:         { type: String, enum: ['paystack','cash','mobile_money','bank_transfer','card','cheque','manual'], default: 'manual' },
+  status:         { type: String, enum: ['success','failed','pending','refunded','voided'], default: 'success' },
   payer_name:     String,
   payer_email:    String,
   description:    String,
   source_id:      { type: Schema.Types.ObjectId },  // order_id, po_id, payroll_id etc
   recorded_by:    { type: Schema.Types.ObjectId, ref: 'User' },
+  // Hand-recorded money ('received') only:
+  branch_id:      { type: Schema.Types.ObjectId, ref: 'Branch' },
+  kind:           { type: String, enum: ['sale', 'service', 'deposit', 'other'] },
+  payer_phone:    String,
+  received_at:    Date,
+  recorded_by_name: String,
+  journal_entry_id: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  voided_at:      Date,
+  voided_by:      { type: Schema.Types.ObjectId, ref: 'User' },
+  void_reason:    String,
 }, { timestamps: true });
 paymentLogSchema.index({ tenant_id: 1, createdAt: -1 });
 paymentLogSchema.index({ reference: 1 });
@@ -2380,7 +2419,7 @@ const allSchemas = [
   tenantSchema, branchSchema, userSchema, categorySchema, productSchema,
   stockMovementSchema, customerSchema, leadSchema, contactHistorySchema,
   orderSchema, supplierSchema, purchaseOrderSchema, accountSchema,
-  journalEntrySchema, expenseSchema, departmentSchema, employeeSchema,
+  journalEntrySchema, expenseSchema, expenseRequestSchema, departmentSchema, employeeSchema,
   attendanceSchema, leaveRequestSchema, appraisalSchema, payrollRunSchema, payrollBatchSchema, employeeLoanSchema,
   leaveTypeSchema, publicHolidaySchema, taxRateSchema,
   cartSchema, auditLogSchema, notificationSchema, paymentLogSchema, budgetSchema,
@@ -2427,6 +2466,7 @@ module.exports = {
   Account:        mongoose.model('Account', accountSchema),
   JournalEntry:   mongoose.model('JournalEntry', journalEntrySchema),
   Expense:        mongoose.model('Expense', expenseSchema),
+  ExpenseRequest: mongoose.model('ExpenseRequest', expenseRequestSchema),
   Department:     mongoose.model('Department', departmentSchema),
   Employee:       mongoose.model('Employee', employeeSchema),
   Attendance:     mongoose.model('Attendance', attendanceSchema),

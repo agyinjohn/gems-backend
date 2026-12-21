@@ -84,6 +84,10 @@ const EVENTS = {
   contract_ending:          { category: 'projects', roles: ['business_owner', 'branch_manager', 'accountant'], pages: ['/contracts'],
     label: 'Contract ending soon', hint: 'An active contract ends within 30 days.', email: true },
   // Money
+  expense_pending:          { category: 'finance', roles: ['business_owner', 'accountant'],
+    label: 'Expense to approve', hint: 'A manager recorded an expense that needs your approval.', email: false },
+  expense_decided:          { category: 'finance', direct: true,
+    label: 'Your expense approved or not', hint: 'The owner or accountant decided on an expense you recorded.', email: false },
   invoice_overdue:          { category: 'finance', roles: ['business_owner', 'accountant'], pages: ['/accounting/invoices', '/accounting/ar'],
     label: 'Invoices overdue', hint: 'Customer invoices passed their due date unpaid. Checked once a day.', email: true },
   sender_name_requested:    { category: 'finance', direct: true, personal: true, platformAdmin: true,

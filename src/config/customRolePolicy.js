@@ -51,7 +51,7 @@ const RULES = [
   { prefixes: ['/ess'], pages: ['/ess'], legacy: ['ess.view'] },
 
   // ── Money ────────────────────────────────────────────────────────────────
-  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds'],
+  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds', '/money'],
     pages: ['/accounting/*', '/payment-logs', '/refunds', '/approvals'], readPages: ['/orders', '/projects', '/contracts'], legacy: ['accounting.view'], action: 'accounting.manage' },
   { prefixes: ['/payouts', '/payout-methods', '/paystack'], pages: ['/payouts'] },
 
