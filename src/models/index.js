@@ -1169,6 +1169,9 @@ const platformSettingsSchema = new Schema({
   // mNotify account the platform buys SMS through and resells from. Treated as
   // a secret: masked on read, only overwritten when a real value is sent.
   mnotify_api_key: { type: String, default: '' },
+  // Whether the demo account picker is shown on the public login page.
+  // Off by default — only a platform admin should turn this on for demos.
+  show_demo_accounts: { type: Boolean, default: false },
   // Feature flags per plan
   feature_flags: { type: Schema.Types.Mixed, default: {
     starter:    { pos: true, crm: false, accounting: false, hr: false, procurement: false, reports: false, storefront: true, projects: false },

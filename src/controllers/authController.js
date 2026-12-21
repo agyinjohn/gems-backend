@@ -547,8 +547,14 @@ const resetPassword = async (req, res) => {
   res.json({ success: true, message: 'Password reset successfully.' });
 };
 
+// GET /api/auth/login-config  — public, no auth required
+const getLoginConfig = async (req, res) => {
+  const settings = await PlatformSettings.findOne().select('show_demo_accounts').lean();
+  res.json({ success: true, data: { show_demo_accounts: settings?.show_demo_accounts ?? false } });
+};
+
 module.exports = {
   login, verifyTwoFactor, resendTwoFactor, getMe, changePassword, forgotPassword, resetPassword,
   setupTwoFactor, enableTwoFactor, disableTwoFactor, sendTwoFactorCode, twoFactorStatus,
-  myActivity, logoutEverywhere,
+  myActivity, logoutEverywhere, getLoginConfig,
 };

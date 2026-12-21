@@ -88,6 +88,7 @@ const {
 router.post('/auth/login', limits.login, auth.login);
 router.post('/auth/2fa/verify', limits.login, auth.verifyTwoFactor);
 router.post('/auth/2fa/resend', limits.twoFactorCode, auth.resendTwoFactor);
+router.get('/auth/login-config', auth.getLoginConfig);
 router.get('/auth/me', authenticate, auth.getMe);
 router.post('/auth/change-password', authenticate, limits.resetPassword, auth.changePassword);
 router.post('/auth/forgot-password', limits.forgotPassword, auth.forgotPassword);
@@ -223,7 +224,7 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days,
     audit_retention_days, feature_flags, marketplace_commission_pct,
-    sms_bundles, sms_sender_id, mnotify_api_key,
+    sms_bundles, sms_sender_id, mnotify_api_key, show_demo_accounts,
   } = req.body;
   let settings = await PlatformSettings.findOne();
   if (!settings) settings = new PlatformSettings();
@@ -234,6 +235,7 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days, audit_retention_days,
     marketplace_commission_pct, sms_sender_id,
+    ...(show_demo_accounts !== undefined && { show_demo_accounts }),
   };
   for (const [k, v] of Object.entries(fields)) {
     if (v !== undefined) settings[k] = v;
