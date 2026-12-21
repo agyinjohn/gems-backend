@@ -17,7 +17,8 @@ const DB = `gems_e2e_todos_${Date.now()}`;
 const MONGO_URI = BASE_URI.replace(/\/(\?|$)/, `/${DB}$1`);
 const PORT = 6000 + Math.floor(Math.random() * 90);
 const API = `http://127.0.0.1:${PORT}/api`;
-const PASSWORD = 'Str0ng!Pass#2026';
+// Made up each run: these users live in a throwaway database.
+const PASSWORD = `Aa1!${require('crypto').randomBytes(9).toString('hex')}`;
 const DAY = 86400000;
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 

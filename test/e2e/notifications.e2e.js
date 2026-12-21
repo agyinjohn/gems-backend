@@ -22,7 +22,8 @@ const DB = `gems_e2e_${Date.now()}`;
 const MONGO_URI = BASE_URI.replace(/\/(\?|$)/, `/${DB}$1`);
 const PORT = 5600 + Math.floor(Math.random() * 300);
 const API = `http://127.0.0.1:${PORT}/api`;
-const PASSWORD = 'Str0ng!Pass#2026';
+// Made up each run: these users live in a throwaway database.
+const PASSWORD = `Aa1!${require('crypto').randomBytes(9).toString('hex')}`;
 
 // ── fake Gthink ──────────────────────────────────────────────────────────────
 const texts = [];
@@ -327,7 +328,7 @@ async function main() {
   // ── 11. account security ───────────────────────────────────────────────────
   console.log('\n# Security');
   mark = emails.length;
-  const newPass = 'N3w!Pass#2026x';
+  const newPass = `Bb2#${require('crypto').randomBytes(9).toString('hex')}`;
   r = await api('POST', '/auth/change-password', worker.token, { current_password: PASSWORD, new_password: newPass });
   ok('worker changes password', r.success, r.message);
   ok('worker told in the app', await got(worker.user._id, 'password_changed'));
