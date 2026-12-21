@@ -475,6 +475,103 @@ async function main() {
   r = await api('DELETE', `/documents/${handbook.id}`, owner.token);
   ok('removing a document removes every stored version', r.success && (await stored.countDocuments({ 'metadata.tenant_id': String(T) })) === before - 2, `${before}`);
   ok('and it is gone', (await api('GET', `/documents/${handbook.id}`, owner.token)).status === 404);
+
+  // ── Quotes ─────────────────────────────────────────────────────────────────
+  console.log('\n# Quotes');
+  const kofi = await M.Customer.create({ tenant_id: T, name: 'Kofi Mensah', company: 'Mensah Builders', email: 'kofi@e2e-ws.test', phone: '0244000111' });
+  const lines = [{ description: 'Cement bags', quantity: 2, unit_price: 100, tax_rate: 15 }, { description: 'Delivery', quantity: 1, unit_price: 50 }];
+
+  r = await api('POST', '/quotes', clerk.token, { customer_id: String(kofi._id), lines: [] });
+  ok('a quote needs lines', r.status === 400);
+  r = await api('POST', '/quotes', clerk.token, { customer_id: String(kofi._id), lines: [{ description: 'x', quantity: 0, unit_price: 5 }] });
+  ok('and quantities above zero', r.status === 400 && /quantity/.test(r.message));
+  r = await api('POST', '/quotes', clerk.token, { customer_name: 'Walk-in', lines, issue_date: '2027-02-10', valid_until: '2027-02-01' });
+  ok('it cannot run out before it is issued', r.status === 400);
+  r = await api('POST', '/quotes', hr.token, { customer_name: 'Walk-in', lines });
+  ok('HR cannot write quotes', r.status === 403);
+  r = await api('POST', '/quotes', clerk.token, { customer_id: String(kofi._id), lines, notes: 'Prices include delivery to site.' });
+  const quote = r.data;
+  ok('sales staff write a quote for a customer', r.status === 201 && quote.quote_number === 'QT-00001' && quote.customer_name === 'Mensah Builders' && quote.customer_email === 'kofi@e2e-ws.test' && quote.status === 'draft', JSON.stringify(r));
+  ok('totals worked out with tax per line', quote.subtotal === 250 && quote.tax_amount === 30 && quote.total === 280 && quote.lines[0].total === 230, JSON.stringify(quote));
+  ok('valid for 30 days by default', Math.round((new Date(quote.valid_until) - new Date(quote.issue_date)) / DAY) === 30);
+  ok('no customer link until it is sent', quote.link === null && quote.public_token === undefined);
+  r = await api('POST', '/quotes', owner.token, { kind: 'proforma', customer_name: 'Ama Traders', lines });
+  const proforma = r.data;
+  ok('a proforma has its own numbers', r.status === 201 && proforma.quote_number === 'PF-00001');
+
+  r = await api('GET', '/quotes', owner.token);
+  ok('the owner sees both, with a summary', r.data.length === 2 && r.summary.draft.count === 2 && r.summary.draft.total === 560, JSON.stringify(r.summary));
+  ok('a clerk at another branch does not see them', (await api('GET', '/quotes', kumasiClerk.token)).data.length === 0);
+  ok('another business does not', (await api('GET', `/quotes/${quote.id}`, otherOwner.token)).status === 404);
+  ok('search by customer', (await api('GET', '/quotes?q=mensah', owner.token)).data.map((x) => x.quote_number).join() === 'QT-00001');
+
+  r = await api('POST', `/quotes/${proforma.id}/send`, owner.token, { channel: 'email' });
+  ok('emailing needs an address', r.status === 400 && /email/.test(r.message));
+  r = await api('POST', `/quotes/${quote.id}/send`, clerk.token, { channel: 'link' });
+  ok('sending marks it sent and makes the customer link', r.success && r.data.status === 'sent' && /\/q\/[A-Za-z0-9_-]{20,}$/.test(r.data.link), JSON.stringify(r));
+  const token = r.data.link.split('/q/')[1];
+  r = await api('POST', `/quotes/${quote.id}/send`, clerk.token, { channel: 'link' });
+  ok('sending again keeps the same link', r.data.link.endsWith(token));
+
+  r = await api('GET', `/quote-link/${token}`);
+  ok('the customer opens it without signing in', r.success && r.data.quote_number === 'QT-00001' && r.data.total === 280 && r.data.business.name === 'Abena Stores', JSON.stringify(r).slice(0, 300));
+  ok('and sees nothing internal', !('tenant_id' in r.data) && !('created_by' in r.data) && !('customer_id' in r.data) && !JSON.stringify(r.data).includes(String(T)));
+  ok('opening it is noted', !!(await M.Quote.findById(quote.id)).viewed_at);
+  r = await api('GET', '/quote-link/not-a-real-token-at-all-xx');
+  ok('a made-up link finds nothing', r.status === 404);
+
+  r = await api('POST', `/quote-link/${token}/respond`, null, { decision: 'accepted' });
+  ok('accepting needs a name', r.status === 400);
+  r = await api('POST', `/quote-link/${token}/respond`, null, { decision: 'accepted', name: 'Kofi Mensah' });
+  ok('the customer accepts', r.success && r.data.status === 'accepted' && r.data.decided_by_name === 'Kofi Mensah', JSON.stringify(r));
+  r = await api('POST', `/quote-link/${token}/respond`, null, { decision: 'declined', name: 'Someone else' });
+  ok('it cannot be answered twice', r.status === 400 && /already been accepted/.test(r.message), JSON.stringify(r));
+  await sleep(500);
+  ok('the writer and the owner are told', (await M.Notification.countDocuments({ event: 'quote_answered', title: 'QT-00001 accepted by Mensah Builders' })) === 2);
+  r = await api('PUT', `/quotes/${quote.id}`, clerk.token, { notes: 'changed' });
+  ok('an accepted quote cannot be edited', r.status === 400 && /Duplicate/.test(r.message));
+
+  r = await api('POST', `/quotes/${quote.id}/convert`, hr.token, {});
+  ok('HR cannot make invoices', r.status === 403);
+  r = await api('POST', `/quotes/${quote.id}/convert`, clerk.token, { due_date: '2027-01-31' });
+  const made = r.data?.invoice;
+  ok('the accepted quote becomes a draft invoice', r.status === 201 && /^INV-\d{5}$/.test(made.invoice_number) && made.status === 'draft' && made.total === 280 && r.data.quote.status === 'converted', JSON.stringify(r));
+  const inv = await M.Invoice.findById(made.id).lean();
+  ok('with the same customer, lines and totals, linked back', inv.customer_id.equals(kofi._id) && inv.lines.length === 2 && inv.lines[0].total === 230 && inv.tax_amount === 30 && String(inv.quote_id) === quote.id && inv.notes.startsWith('From quote QT-00001') && inv.branch_id.equals(abena.branch._id), JSON.stringify(inv).slice(0, 400));
+  ok('nothing is posted to the books yet', !inv.journal_entry_id);
+  r = await api('POST', `/quotes/${quote.id}/convert`, clerk.token, {});
+  ok('it cannot become two invoices', r.status === 400);
+  r = await api('GET', `/quotes/${quote.id}`, clerk.token);
+  ok('the quote links to its invoice', r.data.invoice.invoice_number === made.invoice_number);
+
+  // Two clicks at once on another quote make one invoice.
+  r = await api('POST', `/quotes/${quote.id}/duplicate`, clerk.token);
+  const copy = r.data;
+  ok('duplicating makes a fresh draft', r.status === 201 && copy.quote_number === 'QT-00002' && copy.status === 'draft' && copy.total === 280);
+  const before2 = await M.Invoice.countDocuments({ tenant_id: T });
+  const both = await Promise.all([1, 2].map(() => api('POST', `/quotes/${copy.id}/convert`, owner.token, {})));
+  ok('two clicks at once make one invoice', both.filter((x) => x.status === 201).length === 1 && (await M.Invoice.countDocuments({ tenant_id: T })) === before2 + 1, both.map((x) => x.status).join());
+
+  r = await api('POST', `/quotes/${proforma.id}/decision`, owner.token, { decision: 'declined', reason: 'Went elsewhere' });
+  ok('staff record a decline given by phone', r.success && r.data.status === 'declined' && r.data.decline_reason === 'Went elsewhere' && !r.data.decided_online);
+  r = await api('DELETE', `/quotes/${proforma.id}`, owner.token);
+  ok('only drafts can be deleted', r.status === 400);
+
+  r = await api('POST', '/quotes', clerk.token, { customer_name: 'Late Ltd', lines });
+  const late = r.data;
+  await api('POST', `/quotes/${late.id}/send`, clerk.token, {});
+  const lateToken = (await api('GET', `/quotes/${late.id}`, clerk.token)).data.link.split('/q/')[1];
+  await M.Quote.updateOne({ _id: late.id }, { $set: { valid_until: new Date(Date.now() - 2 * DAY) } });
+  ok('a quote past its date shows as expired', (await api('GET', `/quotes/${late.id}`, clerk.token)).data.status === 'expired');
+  r = await api('POST', `/quote-link/${lateToken}/respond`, null, { decision: 'accepted', name: 'Late' });
+  ok('and the customer cannot accept it', r.status === 400 && /run out/.test(r.message));
+  r = await api('POST', `/quotes/${late.id}/send`, clerk.token, {});
+  ok('nor can it be sent again until its date moves', r.status === 400);
+  r = await api('PUT', `/quotes/${late.id}`, clerk.token, { valid_until: new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10) });
+  ok('a new date brings it back', r.success && r.data.status === 'sent');
+  r = await api('POST', '/quotes', clerk.token, { customer_name: 'Draft only', lines });
+  r = await api('DELETE', `/quotes/${r.data.id}`, clerk.token);
+  ok('a draft can be deleted', r.success);
 }
 
 main()

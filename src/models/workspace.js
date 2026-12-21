@@ -136,7 +136,54 @@ const companyDocumentSchema = new Schema({
 companyDocumentSchema.index({ tenant_id: 1, folder: 1, updatedAt: -1 });
 companyDocumentSchema.index({ expires_at: 1 }, { partialFilterExpression: { expires_at: { $type: 'date' } } });
 
-[announcementSchema, staffConversationSchema, staffMessageSchema, calendarEventSchema, companyDocumentSchema].forEach(withJson);
+// ── Quotes and proforma invoices ─────────────────────────────────────────────
+// What a customer is offered before anything is owed. Accepted, it becomes an
+// ordinary draft invoice; nothing reaches the books until then.
+const quoteLineSchema = new Schema({
+  description: { type: String, required: true, maxlength: 500 },
+  quantity:    { type: Number, required: true },
+  unit_price:  { type: Number, required: true },
+  tax_rate:    { type: Number, default: 0 },
+  total:       { type: Number, required: true },   // with tax
+  product_id:  { type: Schema.Types.ObjectId, ref: 'Product', default: null },
+}, { _id: false });
+
+const quoteSchema = new Schema({
+  tenant_id:       { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:       { type: Schema.Types.ObjectId, ref: 'Branch' },
+  quote_number:    { type: String, required: true },
+  kind:            { type: String, enum: ['quote', 'proforma'], default: 'quote' },
+  customer_id:     { type: Schema.Types.ObjectId, ref: 'Customer', default: null },
+  customer_name:   { type: String, required: true, maxlength: 150 },
+  customer_email:  { type: String, maxlength: 200, default: '' },
+  customer_phone:  { type: String, maxlength: 40, default: '' },
+  issue_date:      { type: Date, default: Date.now },
+  valid_until:     { type: Date, required: true },
+  lines:           [quoteLineSchema],
+  subtotal:        { type: Number, default: 0 },
+  tax_amount:      { type: Number, default: 0 },
+  total:           { type: Number, default: 0 },
+  notes:           { type: String, maxlength: 2000, default: '' },
+  terms:           { type: String, maxlength: 4000, default: '' },
+  status:          { type: String, enum: ['draft', 'sent', 'accepted', 'declined', 'expired', 'converted'], default: 'draft' },
+  sent_at:         Date,
+  viewed_at:       Date,
+  decided_at:      Date,
+  decided_by_name: { type: String, maxlength: 120, default: '' },   // who answered: the customer's name, or the staff member
+  decided_online:  { type: Boolean, default: false },
+  decline_reason:  { type: String, maxlength: 1000, default: '' },
+  invoice_id:      { type: Schema.Types.ObjectId, ref: 'Invoice', default: null },
+  converted_at:    Date,
+  // The customer's private link to view and answer it.
+  public_token:    { type: String, default: null },
+  created_by:      { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name: String,
+}, { timestamps: true });
+quoteSchema.index({ tenant_id: 1, quote_number: 1 }, { unique: true });
+quoteSchema.index({ tenant_id: 1, status: 1, issue_date: -1 });
+quoteSchema.index({ public_token: 1 }, { unique: true, partialFilterExpression: { public_token: { $type: 'string' } } });
+
+[announcementSchema, staffConversationSchema, staffMessageSchema, calendarEventSchema, companyDocumentSchema, quoteSchema].forEach(withJson);
 
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
@@ -144,5 +191,6 @@ module.exports = {
   StaffMessage:      mongoose.model('StaffMessage', staffMessageSchema),
   CalendarEvent:     mongoose.model('CalendarEvent', calendarEventSchema),
   CompanyDocument:   mongoose.model('CompanyDocument', companyDocumentSchema),
+  Quote:             mongoose.model('Quote', quoteSchema),
   withJson,
 };

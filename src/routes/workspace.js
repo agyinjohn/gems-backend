@@ -77,4 +77,21 @@ router.get('/documents/:id/download', signedIn, docs.downloadDocument);
 router.post('/documents/:id/acknowledge', signedIn, docs.acknowledge);
 router.get('/documents/:id/acknowledgements', signedIn, docs.acknowledgements);
 
+// ── Quotes and proforma invoices ─────────────────────────────────────────────
+const quotes = require('../controllers/quoteController');
+const { requireFeature } = require('../middleware/featureFlags');
+const selling = [...signedIn, requireFeature('accounting')];
+router.get('/quotes', selling, quotes.listQuotes);
+router.post('/quotes', selling, quotes.createQuote);
+router.get('/quotes/:id', selling, quotes.getQuote);
+router.put('/quotes/:id', selling, quotes.updateQuote);
+router.delete('/quotes/:id', selling, quotes.deleteQuote);
+router.post('/quotes/:id/send', selling, quotes.sendQuote);
+router.post('/quotes/:id/decision', selling, quotes.recordDecision);
+router.post('/quotes/:id/convert', selling, quotes.convertQuote);
+router.post('/quotes/:id/duplicate', selling, quotes.duplicateQuote);
+// The customer's own link: no sign-in, so rate-limited by address.
+router.get('/quote-link/:token', limits.quoteLink, quotes.publicQuote);
+router.post('/quote-link/:token/respond', limits.quoteLink, quotes.publicRespond);
+
 module.exports = router;

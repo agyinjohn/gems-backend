@@ -87,6 +87,8 @@ const EVENTS = {
     label: 'Documents running out', hint: 'A licence, permit or certificate in the library expires soon.', email: true },
   calendar_reminder:        { category: 'team', direct: true,
     label: 'Event reminders', hint: 'An event in your calendar is coming up.', email: false },
+  quote_answered:           { category: 'sales', direct: true,
+    label: 'Quote answered', hint: 'A customer accepted or declined a quote through its link.', email: true },
   // Projects and contracts
   project_report:           { category: 'projects', roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
     label: 'Project report submitted', hint: 'A project lead sent in a progress report.', email: true },

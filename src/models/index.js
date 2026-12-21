@@ -1478,6 +1478,7 @@ const invoiceSchema = new Schema({
   notes:          String,
   order_id:       { type: Schema.Types.ObjectId, ref: 'Order' },
   project_id:     { type: Schema.Types.ObjectId, ref: 'Project' },
+  quote_id:       { type: Schema.Types.ObjectId, ref: 'Quote', default: null },   // the quote it was made from
   // Progress billing. Construction valuations are cumulative — the gross value
   // of work certified in this application, before the client's retention is
   // withheld. `total` is what is actually due, i.e. work_value less retention.
