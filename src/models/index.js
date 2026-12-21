@@ -52,6 +52,11 @@ const tenantSchema = new Schema({
   trial_ends_at:           Date,
   auto_renew:              { type: Boolean, default: true },
   trial_warning_sent:      { type: Boolean, default: false },
+  // The expiry date a renewal reminder was last sent for; a new expiry date
+  // means a new reminder is due.
+  renewal_warned_for:      Date,
+  // Staff text alerts spend this business's SMS credits; the owner can stop them.
+  staff_sms_alerts:        { type: Boolean, default: true },
   // Statutory payroll deductions — some tenants (informal/non-registered
   // employers, contractor-only shops) don't run formal SSNIT/PAYE. Lets a
   // business owner turn either off; payroll then computes gross-to-net
@@ -281,7 +286,16 @@ const userSchema = new Schema({
   twofa_otp_expires:    { type: Date,   select: false },
   twofa_otp_attempts:   { type: Number, default: 0, select: false },
   twofa_otp_sent_at:    { type: Date,   select: false },
-}, { timestamps: true });
+
+  // How this person wants to hear about things. notify_prefs holds only what
+  // they changed, keyed by event: { po_submitted: { email: false, sms: true } };
+  // anything missing falls back to the event's defaults.
+  notify_prefs:         { type: Schema.Types.Mixed, default: {} },
+  notify_phone:         { type: String, default: '' },
+  // null = the default for their role (on for owners and branch managers).
+  daily_summary:        { type: Boolean, default: null },
+  last_summary_on:      { type: String, default: '' },   // YYYY-MM-DD of the last one sent
+}, { timestamps: true, minimize: false });
 userSchema.index({ tenant_id: 1, email: 1 });
 
 // CATEGORY

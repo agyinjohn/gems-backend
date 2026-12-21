@@ -1401,6 +1401,9 @@ router.get('/notifications', authenticate, async (req, res) => {
   ]);
   res.json({ success: true, data: data.slice(0, limit).map(n => ({ ...n, id: String(n._id) })), unread, has_more: data.length > limit });
 });
+const notifySettings = require('../controllers/notificationSettingsController');
+router.get('/notifications/settings', authenticate, notifySettings.getSettings);
+router.put('/notifications/settings', authenticate, notifySettings.updateSettings);
 router.get('/notifications/unread-count', authenticate, async (req, res) => {
   const unread = await Notification.countDocuments({ user_id: req.user._id, read_at: null });
   res.json({ success: true, data: { unread } });
