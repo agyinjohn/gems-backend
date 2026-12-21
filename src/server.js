@@ -97,6 +97,7 @@ server.listen(PORT, async () => {
   const { startBillingCron } = require('./utils/billingCron');
   startBillingCron();
   require('./utils/lowStockAlerts').startLowStockAlerts();
+  require('./utils/dailySummary').startDailySummary();
 
   console.log('');
   console.log('╔══════════════════════════════════════╗');

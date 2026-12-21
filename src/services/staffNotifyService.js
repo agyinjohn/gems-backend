@@ -8,31 +8,74 @@
  *      Staff not tied to a branch (the owner, usually) hear from every branch.
  * The person who caused the event is never told about it.
  *
+ * Each person then chooses, per event, whether it reaches them in the app, by
+ * email and by text. Email comes from the GEMS address. Texts spend the
+ * business's SMS credits, except billing reminders, which GEMS pays for.
+ *
  * Like the customer notifications, this never throws: a missed notification
  * must not undo the approval or sale that triggered it.
  */
-const { Notification, User, Employee } = require('../models');
+const { Notification, User, Employee, Tenant } = require('../models');
 const { holdsAny } = require('../config/customRolePolicy');
 const { getIO, userRoom } = require('../sockets/io');
 
+// label/hint: what people see on their notification settings page.
+// email/sms: the default for someone who has not chosen. direct: only ever
+// sent to the people it is about. platform: GEMS pays for the text.
+// locked: channels that cannot be switched off.
 const EVENTS = {
   // Sales
-  online_order_paid:        { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/orders'] },
-  service_request_received: { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/service-requests'] },
+  online_order_paid:        { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/orders'],
+    label: 'Online order paid', hint: 'A customer paid for an order on your online store.', email: false },
+  service_request_received: { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/service-requests'],
+    label: 'Service request received', hint: 'Someone asked for a service through your public page.', email: true },
   // Stock
-  low_stock:                { category: 'stock', roles: ['business_owner', 'branch_manager', 'warehouse_staff', 'procurement_officer'], pages: ['/inventory', '/procurement'] },
-  po_submitted:             { category: 'procurement', roles: ['business_owner', 'accountant'] },
-  po_approved:              { category: 'procurement' },
-  po_cancelled:             { category: 'procurement' },
+  low_stock:                { category: 'stock', roles: ['business_owner', 'branch_manager', 'warehouse_staff', 'procurement_officer'], pages: ['/inventory', '/procurement'],
+    label: 'Low or out of stock', hint: 'Products at or below their reorder level, at most once an hour.', email: false },
+  po_submitted:             { category: 'procurement', roles: ['business_owner', 'accountant'],
+    label: 'Purchase order to approve', hint: 'A purchase order was sent for approval.', email: true },
+  po_approved:              { category: 'procurement', direct: true,
+    label: 'Your purchase order was approved', hint: 'A purchase order you raised was approved.', email: true },
+  po_cancelled:             { category: 'procurement', direct: true,
+    label: 'Your purchase order was cancelled', hint: 'A purchase order you raised was cancelled.', email: true },
   // People
-  leave_requested:          { category: 'hr', roles: ['business_owner', 'hr_manager', 'branch_manager'] },
-  leave_decided:            { category: 'hr' },
-  payroll_submitted:        { category: 'hr', roles: ['business_owner', 'accountant'] },
-  payslip_ready:            { category: 'hr' },
+  leave_requested:          { category: 'hr', roles: ['business_owner', 'hr_manager', 'branch_manager'], managers: true,
+    label: 'Leave request to review', hint: 'Someone asked for time off.', email: true },
+  leave_decided:            { category: 'hr', direct: true,
+    label: 'Your leave was decided', hint: 'Your leave request was approved or declined.', email: true },
+  payroll_submitted:        { category: 'hr', roles: ['business_owner', 'accountant'],
+    label: 'Payroll to approve', hint: 'A payroll run was sent for approval.', email: true },
+  payslip_ready:            { category: 'hr', direct: true,
+    label: 'Your payslip is ready', hint: 'Payroll including you was approved.', email: true },
   // Work
-  task_assigned:            { category: 'work' },
-  task_completed:           { category: 'work' },
+  task_assigned:            { category: 'work', direct: true,
+    label: 'Task assigned to you', hint: 'Someone gave you a task.', email: false },
+  task_completed:           { category: 'work', direct: true,
+    label: 'A task you gave is done', hint: 'Someone finished a task you assigned.', email: false },
+  // Billing: the owner always hears in the app and by email.
+  subscription_trial_ending:   { category: 'billing', roles: ['business_owner'], platform: true, locked: ['in_app', 'email'],
+    label: 'Free trial ending', hint: 'Your trial ends within a day.', email: true, sms: true },
+  subscription_renewal_due:    { category: 'billing', roles: ['business_owner'], platform: true, locked: ['in_app', 'email'],
+    label: 'Subscription renewal due', hint: 'Your subscription ends in 3 days and will not renew by itself.', email: true, sms: true },
+  subscription_payment_failed: { category: 'billing', roles: ['business_owner'], platform: true, locked: ['in_app', 'email'],
+    label: 'Subscription payment failed', hint: 'We could not charge your saved card.', email: true, sms: true },
+  subscription_expired:        { category: 'billing', roles: ['business_owner'], platform: true, locked: ['in_app', 'email'],
+    label: 'Subscription expired', hint: 'Your subscription ended and the account is limited.', email: true, sms: true },
 };
+
+const CHANNELS = ['in_app', 'email', 'sms'];
+
+/** Which channels this person gets this event on: their choice, else the default. */
+function channelsFor(user, event) {
+  const def = EVENTS[event];
+  const mine = (user?.notify_prefs && user.notify_prefs[event]) || {};
+  const out = {};
+  for (const c of CHANNELS) {
+    const fallback = c === 'in_app' ? true : !!def[c];
+    out[c] = def.locked?.includes(c) ? true : (typeof mine[c] === 'boolean' ? mine[c] : fallback);
+  }
+  return out;
+}
 
 const ids = (list) => [...new Set((list || []).filter(Boolean).map(String))];
 
@@ -81,15 +124,15 @@ async function notify(event, p) {
     }
     const audience = await audienceFor(p.tenantId, def, p.branchId);
     const actorId = p.actor?._id ? String(p.actor._id) : null;
-    let recipients = ids([...direct, ...audience]).filter((id) => id !== actorId);
+    const recipients = ids([...direct, ...audience]).filter((id) => id !== actorId);
     if (!recipients.length) return 0;
 
-    // Only people still active in this business.
-    const active = await User.find({ _id: { $in: recipients }, tenant_id: p.tenantId, is_active: true }).select('_id').lean();
-    recipients = active.map((u) => String(u._id));
-    if (!recipients.length) return 0;
+    const people = await User.find({ _id: { $in: recipients }, tenant_id: p.tenantId, is_active: true })
+      .select('name email notify_prefs notify_phone').lean();
+    const wants = people.map((u) => ({ u, ch: channelsFor(u, event) }));
 
-    const docs = await Notification.insertMany(recipients.map((userId) => ({
+    const inApp = wants.filter((w) => w.ch.in_app).map((w) => w.u._id);
+    const docs = inApp.length ? await Notification.insertMany(inApp.map((userId) => ({
       tenant_id: p.tenantId,
       user_id: userId,
       branch_id: p.branchId || undefined,
@@ -99,10 +142,13 @@ async function notify(event, p) {
       message: p.message || '',
       link: p.link || '',
       actor_name: p.actor?.name,
-    })));
+    }))) : [];
 
     const io = getIO();
     if (io) for (const d of docs) io.to(userRoom(d.user_id)).emit('notification', d.toJSON ? d.toJSON() : d);
+
+    // Email and text never change what happened in the app.
+    await sendOutside(event, def, p, wants).catch((err) => console.error('[Notify]', event, 'email/sms', err.message));
     return docs.length;
   } catch (err) {
     console.error('[Notify]', event, err.message);
@@ -110,7 +156,79 @@ async function notify(event, p) {
   }
 }
 
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const appUrl = (link) => `${(process.env.FRONTEND_URL || '').replace(/\/$/, '')}${link || '/notifications'}`;
+
+/** The email a staff notification goes out as, in the house style. */
+function staffEmail({ title, message, link, businessName }) {
+  const url = appUrl(link);
+  return {
+    subject: businessName ? `${title} · ${businessName}` : title,
+    text: `${title}\n\n${message || ''}\n\nOpen in GEMS: ${url}\n\nYou can choose which notifications you get by email in Account > Notifications.`,
+    html: `<div style="font-family:sans-serif;max-width:520px;margin:auto;color:#1f2937">
+      ${businessName ? `<p style="color:#6b7280;font-size:13px;margin:0 0 8px">${esc(businessName)}</p>` : ''}
+      <h2 style="color:#0D3B6E;margin:0 0 12px;font-size:20px">${esc(title)}</h2>
+      ${message ? `<p style="line-height:1.6;margin:0 0 20px">${esc(message)}</p>` : ''}
+      <a href="${esc(url)}" style="display:inline-block;background:#0D3B6E;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600">Open in GEMS</a>
+      <p style="color:#9ca3af;font-size:12px;margin-top:28px">You can choose which notifications you get by email in Account &gt; Notifications.</p>
+    </div>`,
+  };
+}
+
+/** A text short enough for one or two messages. */
+const smsBody = (title, message) => {
+  const body = message ? `${title}. ${message}` : title;
+  return body.length > 300 ? `${body.slice(0, 297)}...` : body;
+};
+
+/** Email and text, for the people who asked for them. Never throws. */
+async function sendOutside(event, def, p, wants) {
+  const byEmail = wants.filter((w) => w.ch.email && w.u.email);
+  const bySms = wants.filter((w) => w.ch.sms);
+  if (!byEmail.length && !bySms.length) return;
+
+  const tenant = await Tenant.findById(p.tenantId).select('business_name phone staff_sms_alerts').lean();
+  const jobs = [];
+
+  if (byEmail.length) {
+    const { sendPlatformMail } = require('./platformMailService');
+    const mail = staffEmail({ title: p.title, message: p.message, link: p.link, businessName: tenant?.business_name });
+    for (const { u } of byEmail) jobs.push(sendPlatformMail({ to: u.email, ...mail }));
+  }
+
+  // Texts spend the business's credits, so the owner can stop them all; billing
+  // reminders are GEMS's to send and pay for.
+  if (bySms.length && (def.platform || tenant?.staff_sms_alerts !== false)) {
+    const sms = require('./smsService');
+    const phones = await phonesFor(p.tenantId, bySms.map((w) => w.u));
+    for (const { u } of bySms) {
+      let to = phones[String(u._id)];
+      if (!to && def.platform) to = tenant?.phone;   // the business's own number, for billing
+      if (!to) continue;
+      const body = smsBody(p.title, p.message);
+      jobs.push(def.platform
+        ? sms.dispatchToProvider({ to: sms.normalisePhone(to), body, senderId: 'GEMS' })
+        : sms.sendSms({ tenantId: p.tenantId, to, body, source: 'staff_alert', userId: u._id }));
+    }
+  }
+
+  const results = await Promise.allSettled(jobs);
+  for (const r of results) if (r.status === 'rejected') console.error('[Notify]', event, r.reason?.message);
+}
+
+/** A person's number for texts: the one they gave, else their staff record's. */
+async function phonesFor(tenantId, users) {
+  const out = {};
+  const missing = [];
+  for (const u of users) { if (u.notify_phone) out[String(u._id)] = u.notify_phone; else missing.push(u._id); }
+  if (missing.length) {
+    const emps = await Employee.find({ tenant_id: tenantId, user_id: { $in: missing }, phone: { $nin: [null, ''] } }).select('user_id phone').lean();
+    for (const e of emps) out[String(e.user_id)] ||= e.phone;
+  }
+  return out;
+}
+
 /** Fire and forget, for use after the response has been sent. */
 const notifyLater = (event, p) => { notify(event, p).catch(() => {}); };
 
-module.exports = { notify, notifyLater, EVENTS, audienceFor };
+module.exports = { notify, notifyLater, EVENTS, CHANNELS, audienceFor, channelsFor, staffEmail, smsBody };
