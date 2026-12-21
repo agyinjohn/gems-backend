@@ -66,7 +66,9 @@ async function gather(tenantId, { branchId = null, days = 30, now = new Date() }
   const { from, to, prevFrom, days: d } = periodOf(days, now);
   const paid = { tenant_id: tid, payment_status: 'paid', status: { $ne: 'cancelled' }, ...bf };
   const inRange = (a, b) => ({ createdAt: { $gte: a, $lt: b } });
-  const history = new Date(to.getTime() - 90 * MS_DAY);
+  // Daily sales far enough back for the 90-day forecast and for the previous
+  // period, which the daily chart draws beside this one.
+  const history = new Date(Math.min(to.getTime() - 90 * MS_DAY, prevFrom.getTime()));
   const stockWindow = new Date(to.getTime() - 180 * MS_DAY);
   const velocityFrom = new Date(to.getTime() - RULES.velocityDays * MS_DAY);
   const customerWindow = new Date(to.getTime() - 365 * MS_DAY);
@@ -450,10 +452,15 @@ function analyse(data) {
 
   // A daily series for the chart, zero-filled across the period.
   const byDay = new Map(data.daily.map((d) => [d._id, d.revenue]));
+  // `before` is the same day of the previous period, `days` earlier.
   const series = [];
+  const shift = data.days * MS_DAY;
   for (let t = new Date(data.from).getTime() + MS_DAY; t <= now.getTime() + 1; t += MS_DAY) {
-    const k = dayKey(t); series.push({ date: k, revenue: round(byDay.get(k) || 0) });
+    const k = dayKey(t);
+    series.push({ date: k, revenue: round(byDay.get(k) || 0), before: round(byDay.get(dayKey(t - shift)) || 0) });
   }
+  // When people buy: revenue for every weekday and hour of the period.
+  const heat = data.timing.map((t) => ({ dow: t._id.dow, hour: t._id.hour, revenue: round(t.revenue), orders: t.orders }));
 
   return {
     headline: {
@@ -474,6 +481,7 @@ function analyse(data) {
         by_branch: branchRows,
         by_day: dow.map((v, i) => ({ day: DOW[i], revenue: round(v) })),
         by_hour: hours.map((v, h) => ({ hour: h, label: hourLabel(h), revenue: round(v) })),
+        heat,
         forecast,
         refund_rate: refundRate,
         discount_rate: discountRate,
@@ -510,12 +518,22 @@ function forecastNext30(daily, now) {
   ys.forEach((y, x) => { sxy += (x - xMean) * (y - yMean); sxx += (x - xMean) ** 2; });
   const slope = sxx ? sxy / sxx : 0; const icept = yMean - slope * xMean;
   const resid = Math.sqrt(ys.reduce((s, y, x) => s + (y - (icept + slope * x)) ** 2, 0) / Math.max(1, n - 2));
+  const line = (x) => Math.max(0, icept + slope * x);
   let next = 0;
-  for (let x = n; x < n + 30; x++) next += Math.max(0, icept + slope * x);
+  for (let x = n; x < n + 30; x++) next += line(x);
   const spread = resid * Math.sqrt(30);
+  // For the chart: the days it learnt from with the fitted line, then the
+  // 30 days ahead on that line, each within one typical day's miss of it.
+  const start = now.getTime() - (n - 1) * MS_DAY;
+  const history = ys.map((y, x) => ({ date: dayKey(start + x * MS_DAY), revenue: round(y), trend: round(line(x)) }));
+  const ahead = [];
+  for (let x = n; x < n + 30; x++) {
+    ahead.push({ date: dayKey(start + x * MS_DAY), trend: round(line(x)), low: round(Math.max(0, line(x) - resid)), high: round(line(x) + resid) });
+  }
   return {
     next_30: round(next), low: round(Math.max(0, next - spread)), high: round(next + spread),
     trend_pct: yMean ? round(((slope * 30) / yMean) * 100, 1) : 0, based_on: n,
+    history, ahead,
   };
 }
 

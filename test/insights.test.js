@@ -78,6 +78,10 @@ const f = forecastNext30(rising, NOW);
 ok('forecast follows a rising line', f && f.next_30 > 30 * 218 && f.next_30 < 30 * 252 && f.trend_pct > 0, JSON.stringify(f));
 ok('forecast range around it', f.low <= f.next_30 && f.high >= f.next_30);
 ok('no forecast on under two weeks of history', forecastNext30(rising.slice(-10), NOW) === null);
+ok('forecast charts the days it learnt from, with the fitted line', f.history.length === 60 && f.history.at(-1).revenue === 218 && Math.abs(f.history.at(-1).trend - 218) < 1);
+ok('…and 30 days ahead, each inside its range', f.ahead.length === 30 && f.ahead.every((d) => d.low <= d.trend && d.trend <= d.high) && f.ahead[0].date > f.history.at(-1).date);
+ok('the 30 days ahead add up to the forecast', Math.abs(f.ahead.reduce((s, d) => s + d.trend, 0) - f.next_30) < 1);
+ok('the weekday-and-hour grid is passed through', r.sections.sales.heat.length === 7 && r.sections.sales.heat.some((h) => h.dow === 5 && h.hour === 17 && h.revenue === 5000 && h.orders === 50));
 
 // ── stock ──
 r = analyse(base({
@@ -164,6 +168,11 @@ ok('leave waiting noted', ids(r).includes('leave_waiting'));
 ok('most serious first', r.findings[0].severity === 'critical');
 ok('every finding says where to act', r.findings.every((x) => x.action?.href && x.title && x.detail && x.area));
 ok('daily series covers the period', analyse(base()).sections.sales.daily.length === 30);
+{
+  const k = (n) => new Date(NOW.getTime() - n * DAY).toISOString().slice(0, 10);
+  const d = analyse(base({ daily: [{ _id: k(0), revenue: 70 }, { _id: k(30), revenue: 40 }] })).sections.sales.daily;
+  ok('each day carries the same day of the previous period', d.at(-1).revenue === 70 && d.at(-1).before === 40, JSON.stringify(d.at(-1)));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exitCode = 1;

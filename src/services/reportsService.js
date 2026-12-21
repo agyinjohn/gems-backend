@@ -492,7 +492,9 @@ async function getFinanceReport(tenantId, query) {
       { $group: { _id: { $ifNull: ['$category', 'Uncategorized'] }, total: { $sum: '$amount' } } },
       { $sort: { total: -1 } },
     ]),
-    getGlSummary(tenantId, from, to),
+    // The ledger has no branches, so a one-branch report leaves it out rather
+    // than show the whole business's books under one branch's name.
+    parseObjectId(branchId) ? Promise.resolve(null) : getGlSummary(tenantId, from, to),
   ]);
 
   const revenue = sales.revenue || 0;
