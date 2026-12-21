@@ -2,6 +2,26 @@ const archiver = require('archiver');
 const { Readable } = require('stream');
 const mongoose = require('mongoose');
 const models = require('../models');
+const { openFile } = require('./documentStore');
+
+/** A stream that only opens its source once the zip gets to it, so files download one at a time. */
+function lazyStream(open, label) {
+  let src = null;
+  return new Readable({
+    read() {
+      if (src) { src.resume(); return; }
+      open().then((s) => {
+        src = s;
+        s.on('data', (chunk) => { if (!this.push(chunk)) s.pause(); });
+        s.on('end', () => this.push(null));
+        // One unreadable file must not sink the whole export.
+        s.on('error', (err) => { console.error(`[export] ${label}:`, err.message); this.push(null); });
+      }, (err) => { console.error(`[export] ${label}:`, err.message); this.push(null); });
+    },
+  });
+}
+
+const safePart = (s) => String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '_').trim().slice(0, 80) || 'untitled';
 
 /**
  * A full copy of one business's data, as a zip the owner keeps.
@@ -112,16 +132,30 @@ async function writeCompanyExport(tenant, out) {
   for (const [file, { model, cols }] of Object.entries(CSV)) {
     if (models[model]) zip.append(csvStream(models[model], cols, tenantId), { name: `spreadsheets/${file}.csv` });
   }
+  // The current version of every file in the documents library.
+  const documents = await models.CompanyDocument.find({ tenant_id: tenantId }).select('title folder versions').lean();
+  const used = new Set();
+  for (const d of documents) {
+    const f = d.versions[d.versions.length - 1];
+    if (!f) continue;
+    const ext = (f.name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0];
+    let name = `documents/${safePart(d.folder)}/${safePart(d.title)}${ext}`;
+    for (let i = 2; used.has(name); i++) name = `documents/${safePart(d.folder)}/${safePart(d.title)} (${i})${ext}`;
+    used.add(name);
+    zip.append(lazyStream(() => openFile(f), d.title), { name });
+  }
+
   zip.append([
     `${tenant.business_name} — data export`,
     `Made ${new Date().toISOString()} by GEMS.`,
     '',
     'data/          every record the business holds, one JSON file per table.',
     'spreadsheets/  the main lists as CSV, to open in Excel or Google Sheets.',
+    'documents/     the files in the documents library (latest version), by folder.',
     '',
     'Left out on purpose: passwords and sign-in codes, saved-card tokens, the',
     'keys for email and SMS providers, and private tracking links.',
-    'Files and images stay where they were uploaded; records hold their links.',
+    'Other files and images stay where they were uploaded; records hold their links.',
     '',
   ].join('\n'), { name: 'README.txt' });
 

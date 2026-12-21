@@ -14,7 +14,7 @@ const ROOT = path.join(__dirname, '../..');
 const BASE_URI = process.env.E2E_MONGO_URI || 'mongodb://127.0.0.1:27018/?directConnection=true';
 const DB = `gems_e2e_ws_${Date.now()}`;
 const MONGO_URI = BASE_URI.replace(/\/(\?|$)/, `/${DB}$1`);
-const PORT = 6600 + Math.floor(Math.random() * 90);
+const PORT = 6700 + Math.floor(Math.random() * 90); // clear of ports fetch refuses (6665-6669, 6697)
 const API = `http://127.0.0.1:${PORT}/api`;
 const PASSWORD = require('./throwawayLogin')();
 const DAY = 86400000;
@@ -31,6 +31,15 @@ async function api(method, url, token, body) {
   });
   const type = res.headers.get('content-type') || '';
   if (!type.includes('json')) return { status: res.status, headers: res.headers, buffer: Buffer.from(await res.arrayBuffer()) };
+  return { status: res.status, ...(await res.json().catch(() => ({}))) };
+}
+
+/** A multipart upload: one file plus the details as a JSON "meta" field. */
+async function upload(method, url, token, file, fields = {}) {
+  const form = new FormData();
+  if (file) form.append('file', new Blob([file.body], { type: file.type }), file.name);
+  for (const [k, v] of Object.entries(fields)) form.append(k, typeof v === 'string' ? v : JSON.stringify(v));
+  const res = await fetch(API + url, { method, headers: { Authorization: `Bearer ${token}` }, body: form });
   return { status: res.status, ...(await res.json().catch(() => ({}))) };
 }
 
@@ -364,6 +373,108 @@ async function main() {
   await sleep(500);
   ok('the maker removes it and the invitee is told', r.success && (await M.Notification.countDocuments({ user_id: manager.user._id, title: /^Cancelled: Stock check/ })) === 1);
   ok('it is gone from the calendar', !titles(await cal(manager), 'event').includes('Stock check with Kwame'));
+
+  // ── Documents library ──────────────────────────────────────────────────────
+  console.log('\n# Documents');
+  const pdf = (text) => ({ name: 'Staff handbook.pdf', type: 'application/pdf', body: Buffer.from(`%PDF-1.4\n${text}\n%%EOF`) });
+
+  r = await upload('POST', '/documents', clerk.token, pdf('x'), { meta: { title: 'Mine' } });
+  ok('sales staff cannot add documents', r.status === 403, JSON.stringify(r));
+  r = await upload('POST', '/documents', owner.token, null, { meta: { title: 'Nothing' } });
+  ok('a file is needed', r.status === 400);
+  r = await upload('POST', '/documents', owner.token, { name: 'run.html', type: 'text/html', body: Buffer.from('<script>alert(1)</script>') }, { meta: {} });
+  ok('web pages and programs are refused', r.status === 400 && /cannot go in the library/.test(r.message), JSON.stringify(r));
+  r = await upload('POST', '/documents', owner.token, { name: 'big.pdf', type: 'application/pdf', body: Buffer.alloc(21 * 1024 * 1024) }, { meta: {} });
+  ok('files over 20 MB are refused', r.status === 400 && /20 MB/.test(r.message), JSON.stringify(r).slice(0, 200));
+
+  r = await upload('POST', '/documents', owner.token, pdf('handbook v1'), { meta: { folder: 'Policies', tags: 'hr, Rules', requires_ack: true } });
+  const handbook = r.data;
+  ok('the owner adds a handbook everyone must confirm', r.status === 201 && handbook.title === 'Staff handbook' && handbook.folder === 'Policies' && handbook.tags.join() === 'hr,rules' && handbook.requires_ack && handbook.ack_count === 0, JSON.stringify(r));
+  r = await upload('POST', '/documents', hr.token, { name: 'payroll.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: Buffer.from('PK fake sheet') }, { meta: { title: 'Payroll template', folder: 'HR', audience: 'custom', roles: ['accountant'] } });
+  const payroll = r.data;
+  ok('HR shares a file with accountants only', r.status === 201 && payroll.roles.join() === 'accountant', JSON.stringify(r));
+  r = await upload('POST', '/documents', manager.token, pdf('rota'), { meta: { title: 'Main branch rota', folder: 'Branch', audience: 'everyone' } });
+  ok('a branch manager\'s document is for their branch', r.status === 201 && r.data.branch_ids.join() === String(abena.branch._id));
+  r = await upload('POST', '/documents', owner.token, pdf('licence'), { meta: { title: 'Business operating permit', folder: 'Licences', audience: 'custom', roles: ['business_owner'], expires_at: new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10) } });
+  const permit = r.data;
+  ok('a permit with an expiry date', r.status === 201 && permit.expires_at);
+
+  const lib = async (who, q = '') => (await api('GET', `/documents${q}`, who.token));
+  r = await lib(clerk);
+  ok('the clerk sees the handbook and their branch\'s rota', r.data.map((d) => d.title).sort().join() === 'Main branch rota,Staff handbook', r.data.map((d) => d.title).join());
+  ok('and is asked to confirm one', r.to_confirm === 1 && r.can_upload === false);
+  ok('folders are counted', r.folders.map((f) => `${f.name}:${f.count}`).join() === 'Branch:1,Policies:1', JSON.stringify(r.folders));
+  ok('the Kumasi clerk does not see the main branch rota', (await lib(kumasiClerk)).data.map((d) => d.title).join() === 'Staff handbook');
+  ok('accountants see the payroll template', (await lib(accountant)).data.some((d) => d.title === 'Payroll template'));
+  ok('others do not', !(await lib(clerk)).data.some((d) => d.title === 'Payroll template'));
+  ok('the owner sees everything', (await lib(owner)).data.length === 4);
+  ok('search finds by tag', (await lib(clerk, '?q=rules')).data.map((d) => d.title).join() === 'Staff handbook');
+  ok('and by folder', (await lib(owner, '?folder=Licences')).data.map((d) => d.title).join() === 'Business operating permit');
+  ok('another business sees none of it', (await lib(otherOwner)).data.length === 0);
+
+  r = await api('GET', `/documents/${handbook.id}/download`, clerk.token);
+  ok('the clerk downloads it, byte for byte', r.status === 200 && r.buffer.toString().includes('handbook v1') && /attachment; filename="Staff handbook.pdf"/.test(r.headers.get('content-disposition')), `${r.status} ${r.headers?.get('content-disposition')}`);
+  r = await api('GET', `/documents/${handbook.id}/download?inline=1`, clerk.token);
+  ok('a PDF can open in the browser', /^inline/.test(r.headers.get('content-disposition')) && r.headers.get('content-type') === 'application/pdf' && r.headers.get('cache-control').includes('no-store'));
+  r = await api('GET', `/documents/${payroll.id}/download?inline=1`, accountant.token);
+  ok('a spreadsheet always downloads', /^attachment/.test(r.headers.get('content-disposition')));
+  r = await api('GET', `/documents/${payroll.id}/download`, clerk.token);
+  ok('a document not shared with you cannot be downloaded', r.status === 404);
+  r = await api('GET', `/documents/${handbook.id}/download`, otherOwner.token);
+  ok('nor from another business', r.status === 404);
+  r = await fetch(`${API}/documents/${handbook.id}/download`);
+  ok('nor without signing in', r.status === 401);
+
+  await api('POST', `/documents/${handbook.id}/acknowledge`, clerk.token);
+  await api('POST', `/documents/${handbook.id}/acknowledge`, clerk.token);
+  r = await lib(clerk);
+  ok('confirming clears the ask', r.to_confirm === 0 && r.data.find((d) => d.id === handbook.id).acknowledged_at);
+  r = await api('GET', `/documents/${handbook.id}/acknowledgements`, owner.token);
+  ok('the owner sees who has confirmed, once each', r.data.filter((p) => p.confirmed_at).map((p) => p.name).join() === 'Yaa' && r.data.length === 5, JSON.stringify(r.data));
+  r = await api('GET', `/documents/${handbook.id}/acknowledgements`, clerk.token);
+  ok('staff cannot see that list', r.status === 403);
+  r = await api('POST', `/documents/${payroll.id}/acknowledge`, accountant.token);
+  ok('a document that does not ask cannot be confirmed', r.status === 400);
+
+  r = await upload('POST', `/documents/${handbook.id}/versions`, hr.token, pdf('v2'), { note: 'x' });
+  ok('only the person who added it, or the owner, adds versions', r.status === 403);
+  r = await upload('POST', `/documents/${handbook.id}/versions`, owner.token, pdf('handbook v2'), { note: 'New leave rules' });
+  ok('the owner uploads version 2', r.status === 201 && r.data.file.version === 2 && r.data.version_count === 2, JSON.stringify(r));
+  r = await api('GET', `/documents/${handbook.id}/download`, clerk.token);
+  ok('downloads now give version 2', r.buffer.toString().includes('handbook v2'));
+  r = await api('GET', `/documents/${handbook.id}/download?version=1`, clerk.token);
+  ok('version 1 is still there', r.buffer.toString().includes('handbook v1'));
+  ok('a new version must be confirmed again', (await lib(clerk)).to_confirm === 1);
+  r = await api('GET', `/documents/${handbook.id}`, clerk.token);
+  ok('the history lists both, newest first', r.data.versions.map((v) => `${v.version}:${v.note}`).join() === '2:New leave rules,1:', JSON.stringify(r.data.versions));
+
+  r = await api('PUT', `/documents/${payroll.id}`, hr.token, { audience: 'custom', roles: ['accountant', 'sales_staff'] });
+  ok('the uploader widens who can open it', r.success && (await lib(clerk)).data.some((d) => d.title === 'Payroll template'));
+  r = await api('PUT', `/documents/${payroll.id}`, clerk.token, { title: 'Hacked' });
+  ok('staff cannot change it', r.status === 403);
+  await sleep(600);
+  ok('people are told when a document is shared with them', (await M.Notification.countDocuments({ user_id: clerk.user._id, event: 'document_shared' })) >= 3);
+  ok('confirmation documents say so', (await M.Notification.countDocuments({ user_id: clerk.user._id, title: 'Please read: Staff handbook' })) === 1);
+
+  // The permit is 10 days from running out.
+  const { runDueAlerts } = require(path.join(ROOT, 'src/utils/dueAlerts'));
+  await runDueAlerts(new Date());
+  await runDueAlerts(new Date());
+  await sleep(400);
+  ok('the owner is warned once that the permit runs out', (await M.Notification.countDocuments({ event: 'document_expiring', user_id: owner.user._id, title: /^Business operating permit expires in (9|10) days/ })) === 1);
+  items = await cal(owner, `from=${new Date().toISOString()}&to=${new Date(Date.now() + 40 * DAY).toISOString()}`);
+  ok('and it is in the owner\'s calendar', items.some((i) => i.source === 'document' && i.title === 'Expires: Business operating permit'));
+  ok('but not the clerk\'s', !(await cal(clerk, `from=${new Date().toISOString()}&to=${new Date(Date.now() + 40 * DAY).toISOString()}`)).some((i) => i.source === 'document'));
+
+  r = await api('GET', '/company-data/export', owner.token);
+  const zipped = unzip(r.buffer);
+  ok('the company export carries the library files', zipped['documents/Policies/Staff handbook.pdf']?.toString().includes('handbook v2') && !!zipped['documents/HR/Payroll template.xlsx'], Object.keys(zipped).filter((n) => n.startsWith('documents/')).join());
+
+  const stored = mongoose.connection.collection('company_documents.files');
+  const before = await stored.countDocuments({ 'metadata.tenant_id': String(T) });
+  r = await api('DELETE', `/documents/${handbook.id}`, owner.token);
+  ok('removing a document removes every stored version', r.success && (await stored.countDocuments({ 'metadata.tenant_id': String(T) })) === before - 2, `${before}`);
+  ok('and it is gone', (await api('GET', `/documents/${handbook.id}`, owner.token)).status === 404);
 }
 
 main()

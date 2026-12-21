@@ -64,4 +64,17 @@ router.get('/calendar/events/:id', signedIn, calendar.getEvent);
 router.put('/calendar/events/:id', signedIn, calendar.updateEvent);
 router.delete('/calendar/events/:id', signedIn, calendar.deleteEvent);
 
+// ── Company documents ────────────────────────────────────────────────────────
+const docs = require('../controllers/documentController');
+const { libraryFile } = require('../middleware/uploadMiddleware');
+router.get('/documents', signedIn, docs.listDocuments);
+router.post('/documents', signedIn, limits.documentUpload, libraryFile, docs.createDocument);
+router.get('/documents/:id', signedIn, docs.getDocument);
+router.put('/documents/:id', signedIn, docs.updateDocument);
+router.delete('/documents/:id', signedIn, docs.deleteDocument);
+router.post('/documents/:id/versions', signedIn, limits.documentUpload, libraryFile, docs.addVersion);
+router.get('/documents/:id/download', signedIn, docs.downloadDocument);
+router.post('/documents/:id/acknowledge', signedIn, docs.acknowledge);
+router.get('/documents/:id/acknowledgements', signedIn, docs.acknowledgements);
+
 module.exports = router;

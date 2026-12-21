@@ -97,12 +97,52 @@ calendarEventSchema.index({ tenant_id: 1, start_at: 1 });
 calendarEventSchema.index({ tenant_id: 1, repeat: 1 });
 calendarEventSchema.index({ next_remind_at: 1 }, { partialFilterExpression: { next_remind_at: { $type: 'date' } } });
 
-[announcementSchema, staffConversationSchema, staffMessageSchema, calendarEventSchema].forEach(withJson);
+// ── Company documents ────────────────────────────────────────────────────────
+// Each upload of a document is a version; the newest is the document's file.
+const documentFileSchema = new Schema({
+  version:          { type: Number, required: true },
+  name:             { type: String, required: true },
+  mime:             String,
+  size:             Number,
+  store:            { type: String, enum: ['cloudinary', 'gridfs'], required: true },
+  key:              { type: String, required: true },
+  note:             { type: String, maxlength: 300, default: '' },
+  uploaded_by:      { type: Schema.Types.ObjectId, ref: 'User' },
+  uploaded_by_name: String,
+  uploaded_at:      { type: Date, default: Date.now },
+}, { _id: false });
+
+const companyDocumentSchema = new Schema({
+  tenant_id:       { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  title:           { type: String, required: true, trim: true, maxlength: 150 },
+  description:     { type: String, maxlength: 2000, default: '' },
+  folder:          { type: String, trim: true, maxlength: 60, default: 'General' },
+  tags:            [{ type: String, maxlength: 30 }],
+  versions:        [documentFileSchema],
+  // Who may open it, as on the notice board.
+  audience:        { type: String, enum: ['everyone', 'custom'], default: 'everyone' },
+  branch_ids:      [{ type: Schema.Types.ObjectId, ref: 'Branch' }],
+  department_ids:  [{ type: Schema.Types.ObjectId, ref: 'Department' }],
+  roles:           [String],
+  // A policy people must confirm they have read; confirming covers one version.
+  requires_ack:    { type: Boolean, default: false },
+  acks:            [{ user_id: { type: Schema.Types.ObjectId, ref: 'User' }, version: Number, at: { type: Date, default: Date.now } }],
+  // A licence, permit or certificate that runs out.
+  expires_at:      { type: Date, default: null },
+  expiry_alerted_for: { type: Date, default: null, select: false },
+  created_by:      { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  created_by_name: String,
+}, { timestamps: true });
+companyDocumentSchema.index({ tenant_id: 1, folder: 1, updatedAt: -1 });
+companyDocumentSchema.index({ expires_at: 1 }, { partialFilterExpression: { expires_at: { $type: 'date' } } });
+
+[announcementSchema, staffConversationSchema, staffMessageSchema, calendarEventSchema, companyDocumentSchema].forEach(withJson);
 
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
   StaffMessage:      mongoose.model('StaffMessage', staffMessageSchema),
   CalendarEvent:     mongoose.model('CalendarEvent', calendarEventSchema),
+  CompanyDocument:   mongoose.model('CompanyDocument', companyDocumentSchema),
   withJson,
 };

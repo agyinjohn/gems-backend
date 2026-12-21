@@ -81,6 +81,10 @@ const EVENTS = {
     label: 'Important notice', hint: 'A notice marked important. Always by email too.', email: true },
   calendar_invite:          { category: 'team', direct: true,
     label: 'Calendar invitations', hint: 'An event was put in your calendar, moved or cancelled.', email: false },
+  document_shared:          { category: 'team', direct: true,
+    label: 'Documents shared with you', hint: 'A document in the library was shared with you or updated.', email: false },
+  document_expiring:        { category: 'team', direct: true, locked: ['in_app'],
+    label: 'Documents running out', hint: 'A licence, permit or certificate in the library expires soon.', email: true },
   calendar_reminder:        { category: 'team', direct: true,
     label: 'Event reminders', hint: 'An event in your calendar is coming up.', email: false },
   // Projects and contracts

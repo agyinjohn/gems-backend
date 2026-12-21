@@ -14,7 +14,7 @@
  */
 const {
   CalendarEvent, User, Employee, PublicHoliday, LeaveRequest, WorkTask, Todo,
-  Invoice, PurchaseOrder, Contract, Project,
+  Invoice, PurchaseOrder, Contract, Project, CompanyDocument,
 } = require('../models');
 const { notifyLater } = require('../services/staffNotifyService');
 const { holdsAny } = require('../config/customRolePolicy');
@@ -330,6 +330,13 @@ async function systemItems(req, from, to, myEmp) {
     else filter.$or = [{ manager_id: myEmp }, { team: myEmp }];
     const list = await Project.find(filter).select('name planned_end_date').lean();
     return list.map((p) => dayItem('project', 'project', p._id, `Project due: ${p.name}`, p.planned_end_date, p.planned_end_date, `/projects/${p._id}`));
+  })());
+
+  tasks.push((async () => {
+    const filter = { tenant_id: t, expires_at: { $gte: utcDay(from), $lt: to } };
+    if (req.user.role !== 'business_owner') filter.created_by = me;
+    const list = await CompanyDocument.find(filter).select('title expires_at').lean();
+    return list.map((d) => dayItem('document', 'expiry', d._id, `Expires: ${d.title}`, d.expires_at, d.expires_at, `/documents?open=${d._id}`));
   })());
 
   return (await Promise.all(tasks)).flat();

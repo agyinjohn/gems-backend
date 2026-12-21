@@ -68,6 +68,10 @@ module.exports = {
   companyExport: make({ windowMs: HOUR, max: 5, key: (req) => `export|${req.user?._id || ip(req)}`,
     message: 'Several exports were made in the last hour. Please wait a while before the next.' }),
 
+  // Uploads to the documents library.
+  documentUpload: make({ windowMs: HOUR, max: 60, key: (req) => `docs|${req.user?._id || ip(req)}`,
+    message: 'Many documents were uploaded in the last hour. Please wait a little before adding more.' }),
+
   siteContact: make({ windowMs: HOUR, max: 5, key: ip,
     message: 'You have sent several messages already. Please wait a while, or call or WhatsApp us.' }),
 

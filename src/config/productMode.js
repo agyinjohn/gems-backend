@@ -25,20 +25,20 @@ const ALLOWED_BY_MODE = {
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
     '/pos/', '/products', '/categories', '/orders', '/payment-logs',
     '/reports/', '/branches', '/users', '/roles', '/dashboard', '/audit-logs',
-    '/chat/', '/announcements', '/staff-chat/', '/calendar',
+    '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents',
   ],
   storefront: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
     '/storefront/', '/products', '/categories', '/orders',
     '/coupons', '/branches', '/users', '/roles', '/dashboard', '/audit-logs',
-    '/chat/', '/announcements', '/staff-chat/', '/calendar',
+    '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents',
   ],
   accounting: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
     '/accounts', '/expenses', '/journal-entries', '/accounting/',
     '/invoices', '/credit-notes', '/tax-rates', '/budgets',
     '/payment-logs', '/users', '/roles', '/dashboard', '/audit-logs',
-    '/approvals', '/reports/', '/chat/', '/announcements', '/staff-chat/', '/calendar',
+    '/approvals', '/reports/', '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents',
   ],
 };
 
