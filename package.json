@@ -16,7 +16,7 @@
     "db:migrate-branch-stock": "node src/config/migrateBranchStock.js",
     "db:fix-sale-cogs": "node src/config/fixSaleCogs.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/money.e2e.js && node test/e2e/reports.e2e.js && node test/e2e/cogs.e2e.js"
+    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/money.e2e.js && node test/e2e/reports.e2e.js && node test/e2e/cogs.e2e.js && node test/e2e/perf.e2e.js"
   },
   "keywords": [],
   "author": "",
@@ -24,6 +24,7 @@
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.10.0",
+    "compression": "^1.8.1",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^4.22.1",

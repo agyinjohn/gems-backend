@@ -18,6 +18,7 @@ const amount = (n) => Number(n || 0).toFixed(2);
 const audit = require('../utils/audit');
 const { uploadProjectFile } = require('../services/uploadService');
 const { parseReport } = require('../utils/reportSections');
+const { searchPattern } = require('../utils/searchPattern');
 
 const scope = (req) => ({ tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
 
@@ -184,7 +185,7 @@ const list = async (req, res) => {
     filter.manager_id = myEmp;
   }
   if (status) filter.status = status;
-  if (search) filter.$or = [{ name: new RegExp(search, 'i') }, { code: new RegExp(search, 'i') }, { customer_name: new RegExp(search, 'i') }];
+  if (search) filter.$or = [{ name: searchPattern(search) }, { code: searchPattern(search) }, { customer_name: searchPattern(search) }];
 
   const projects = await Project.find(filter)
     .populate('manager_id', 'name')

@@ -13,6 +13,7 @@ const { resolveUnitPrice } = require('../services/pricingService');
 const { stockLines, shortageFor } = require('../services/stockService');
 const { SHOP_TYPES, shopFilter, isShopItem } = require('../services/offeringService');
 const variants = require('../services/variantService');
+const { searchPattern } = require('../utils/searchPattern');
 
 const generateOrderNumber = () => `ORD-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
@@ -63,9 +64,25 @@ const getOrders = async (req, res) => {
     if (from) filter.createdAt.$gte = new Date(from);
     if (to)   filter.createdAt.$lte = new Date(to + 'T23:59:59');
   }
-  if (search) filter.$or = [{ order_number: new RegExp(search, 'i') }, { customer_name: new RegExp(search, 'i') }];
-  const data = await Order.find(filter).populate('created_by', 'name').sort({ createdAt: -1 });
-  res.json({ success: true, data });
+  if (search) filter.$or = [{ order_number: searchPattern(search) }, { customer_name: searchPattern(search) }];
+
+  // A page at a time, newest first. Sending every order a business had ever
+  // taken grew with every sale until the list took seconds to arrive and the
+  // browser struggled to draw it. The count and value of everything that
+  // matches come with each page, so totals stay whole.
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
+  const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+  const [data, [summary]] = await Promise.all([
+    Order.find(filter).populate('created_by', 'name').sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit).limit(limit),
+    Order.aggregate([{ $match: filter }, { $group: { _id: null, count: { $sum: 1 }, value: { $sum: '$total' } } }]),
+  ]);
+  const total = summary?.count || 0;
+  res.json({
+    success: true,
+    data,
+    meta: { page, limit, total, total_value: Math.round((summary?.value || 0) * 100) / 100, has_more: page * limit < total },
+  });
 };
 
 const getOrder = async (req, res) => {
@@ -486,7 +503,7 @@ const getStorefrontProducts = async (req, res) => {
     filter.item_type = { $in: SHOP_TYPES };
   }
 
-  if (search) filter.$or = [{ name: new RegExp(search, 'i') }, { description: new RegExp(search, 'i') }];
+  if (search) filter.$or = [{ name: searchPattern(search) }, { description: searchPattern(search) }];
   if (category) {
     const { Category } = require('../models');
     const cat = await Category.findOne({ name: category, ...(filter.tenant_id ? { tenant_id: filter.tenant_id } : {}) });

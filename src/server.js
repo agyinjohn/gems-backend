@@ -6,6 +6,7 @@ const { Server } = require('socket.io');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
+const compression = require('compression');
 const connectDB = require('./config/db');
 const routes = require('./routes');
 const errorHandler = require('./middleware/errorHandler');
@@ -57,6 +58,10 @@ app.use(cors({
   credentials: true,
 }));
 app.use(helmet());
+// Lists of orders, products and reports are JSON that shrinks to a fraction of
+// its size; on a phone connection that is most of the wait. Live updates go
+// over the socket, which this does not touch.
+app.use(compression());
 app.use('/api', limits.api);
 
 // Paystack webhook — raw body required for signature verification

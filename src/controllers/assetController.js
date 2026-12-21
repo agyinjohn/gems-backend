@@ -2,6 +2,7 @@ const { StorageLocation, Asset, AssetCategory, AssetLog, Product } = require('..
 const accounting = require('../services/accountingService');
 const audit = require('../utils/audit');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
+const { searchPattern } = require('../utils/searchPattern');
 
 // ── STORAGE LOCATIONS ─────────────────────────────────────────────────────────
 
@@ -78,7 +79,7 @@ const deleteAssetCategory = async (req, res) => {
 const getAssets = async (req, res) => {
   const { search, category_id, status, condition } = req.query;
   const filter = { tenant_id: req.tenant_id, ...(req.branchFilter || {}) };
-  if (search) filter.$or = [{ name: new RegExp(search, 'i') }, { asset_code: new RegExp(search, 'i') }, { serial_number: new RegExp(search, 'i') }];
+  if (search) filter.$or = [{ name: searchPattern(search) }, { asset_code: searchPattern(search) }, { serial_number: searchPattern(search) }];
   if (category_id) filter.category_id = category_id;
   if (status) filter.status = status;
   if (condition) filter.condition = condition;

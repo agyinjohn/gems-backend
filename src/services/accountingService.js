@@ -1,4 +1,5 @@
 const { JournalEntry, Account, AccountingPeriod, Invoice, Expense, Order, StockMovement, PurchaseOrder, VendorBill, CreditNote, BankReconciliation, Budget, TaxRate } = require('../models');
+const { exactPattern, searchPattern } = require('../utils/searchPattern');
 
 const MONTH_LABELS = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -1078,7 +1079,7 @@ async function buildInvoicesView(tenantId, options = {}) {
     }
   }
   if (search) {
-    const re = { $regex: String(search).trim(), $options: 'i' };
+    const re = searchPattern(search);
     filter.$or = [{ invoice_number: re }, { customer_name: re }, { customer_email: re }];
   }
 
@@ -2741,7 +2742,7 @@ async function buildExpensesView(tenantId, options = {}) {
       match.expense_date.$lte = end;
     }
   }
-  if (category) match.category = new RegExp(`^${category}$`, 'i');
+  if (category) match.category = exactPattern(category);
 
   const expenses = await Expense.find(match)
     .populate('created_by', 'name')
