@@ -248,9 +248,39 @@ const userSchema = new Schema({
   custom_role_id:       { type: Schema.Types.ObjectId, ref: 'Role' },
   is_active:            { type: Boolean, default: true },
   token_version:        { type: Number, default: 0 },
-  verification_id:      String,
-  verification_code:    String,
-  verification_expires: Date,
+  // Legacy reset fields, no longer written; kept so old documents still load.
+  verification_id:      { type: String, select: false },
+  verification_code:    { type: String, select: false },
+  verification_expires: { type: Date, select: false },
+
+  // Guessing protection: five wrong passwords lock the account for a while.
+  failed_login_attempts: { type: Number, default: 0 },
+  locked_until:          Date,
+  last_login_at:         Date,
+
+  // Password reset: the code is kept only as a hash, and dies after a few wrong tries.
+  reset_code_hash:  { type: String, select: false },
+  reset_expires:    { type: Date,   select: false },
+  reset_attempts:   { type: Number, default: 0, select: false },
+  reset_sent_at:    { type: Date,   select: false },
+
+  // Two-factor sign-in: an authenticator app, a text message or an email code.
+  // The app key is encrypted, the codes hashed; none of it is returned unless
+  // asked for by name.
+  twofa_enabled:        { type: Boolean, default: false },
+  twofa_method:         { type: String, enum: ['totp', 'sms', 'email'], default: 'totp' },
+  twofa_phone:          { type: String, select: false },
+  twofa_secret:         { type: String, select: false },
+  twofa_pending_secret: { type: String, select: false },
+  twofa_pending_method: { type: String, select: false },
+  twofa_pending_phone:  { type: String, select: false },
+  twofa_last_step:      { type: Number, default: 0, select: false },
+  twofa_recovery:       { type: [String], default: [], select: false },
+  // The one-time code sent by text or email, kept only as a hash.
+  twofa_otp_hash:       { type: String, select: false },
+  twofa_otp_expires:    { type: Date,   select: false },
+  twofa_otp_attempts:   { type: Number, default: 0, select: false },
+  twofa_otp_sent_at:    { type: Date,   select: false },
 }, { timestamps: true });
 userSchema.index({ tenant_id: 1, email: 1 });
 
