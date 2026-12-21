@@ -1,7 +1,7 @@
 // End-to-end: who may read the reports. The real server and a real MongoDB.
 //
-// The Reports page is for the owner, accountant and HR manager (and custom
-// roles given that page); Daily Sales for the owner, branch managers, sales
+// The Reports page is for the owner and accountant (and custom roles given
+// that page); the HR manager reads only its HR report. Daily Sales for the owner, branch managers, sales
 // staff and accountant (and custom roles given it). Anyone tied to a branch
 // gets their branch's figures whatever they ask for.
 //
@@ -88,13 +88,19 @@ async function main() {
   const can = async (who, path) => (await api('GET', path, tok[who])).status;
 
   console.log('\n# The Reports page');
-  for (const who of ['owner', 'accountant', 'hr', 'analyst', 'oldAnalyst']) {
+  for (const who of ['owner', 'accountant', 'analyst', 'oldAnalyst']) {
     const codes = await Promise.all(SECTIONS.map((s) => can(who, `/reports/${s}`)));
     ok(`${who} reads every report`, codes.every((c) => c === 200), codes.join());
   }
   for (const who of ['eastMgr', 'sales', 'warehouse', 'employee', 'procurement', 'supervisor', 'till']) {
     const codes = await Promise.all(SECTIONS.map((s) => can(who, `/reports/${s}`)));
     ok(`${who} reads none of them`, codes.every((c) => c === 403), codes.join());
+  }
+
+  {
+    const codes = await Promise.all(SECTIONS.map((s) => can('hr', `/reports/${s}`)));
+    ok('the HR manager reads the HR report', codes[SECTIONS.indexOf('hr')] === 200, codes.join());
+    ok('and none of the others', codes.every((c, i) => SECTIONS[i] === 'hr' || c === 403), codes.join());
   }
 
   console.log('\n# Daily sales');
