@@ -2133,6 +2133,9 @@ router.use(reportsRouter);
 // This is the standalone boundary â€” this router can be extracted independently
 router.use('/', accountingRouter);
 
+// The company's workspace: data export, staff communication, calendar, documents.
+router.use(require('./workspace'));
+
 // STORAGE LOCATIONS
 const assets = require('../controllers/assetController');
 router.get('/locations',              authenticate, requireTenant, assets.getLocations);

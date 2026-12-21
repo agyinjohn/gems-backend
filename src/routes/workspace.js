@@ -1,0 +1,36 @@
+const express = require('express');
+const router = express.Router();
+const { authenticate, requireTenant, authorize } = require('../middleware/auth');
+const limits = require('../middleware/rateLimits');
+const audit = require('../utils/audit');
+const { Tenant } = require('../models');
+const { writeCompanyExport } = require('../services/companyExportService');
+
+/**
+ * The company's own workspace: its data, its people talking to each other,
+ * its calendar and its documents. Mounted at the root; every route signs in on
+ * its own path so nothing here runs for other requests.
+ */
+
+// ── Company data export ──────────────────────────────────────────────────────
+// The owner's own copy of everything the business holds.
+router.get('/company-data/export', authenticate, requireTenant, authorize('business_owner'), limits.companyExport, async (req, res) => {
+  const tenant = await Tenant.findById(req.tenant_id).select('business_name slug').lean();
+  if (!tenant) return res.status(404).json({ success: false, message: 'Business not found.' });
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${tenant.slug || 'business'}-gems-export-${stamp}.zip"`);
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const counts = await writeCompanyExport(tenant, res);
+    const records = Object.values(counts).reduce((a, b) => a + b, 0);
+    audit(req, 'EXPORT_COMPANY_DATA', 'settings', `Downloaded a full data export (${records} records)`, { tables: Object.keys(counts).length, records });
+  } catch (err) {
+    console.error('[EXPORT] failed:', err.message);
+    audit(req, 'EXPORT_COMPANY_DATA', 'settings', 'Data export failed part-way', { error: err.message }, 'failed');
+    // Headers are gone by now; cutting the stream makes the download fail visibly.
+    res.destroy(err);
+  }
+});
+
+module.exports = router;

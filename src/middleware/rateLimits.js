@@ -64,6 +64,10 @@ module.exports = {
     message: 'Too many attempts. Please wait a few minutes and try again.' }),
 
   // The public website's contact form: enough for a real person, not a flood.
+  // A whole-business export reads every table; a few a day is plenty.
+  companyExport: make({ windowMs: HOUR, max: 5, key: (req) => `export|${req.user?._id || ip(req)}`,
+    message: 'Several exports were made in the last hour. Please wait a while before the next.' }),
+
   siteContact: make({ windowMs: HOUR, max: 5, key: ip,
     message: 'You have sent several messages already. Please wait a while, or call or WhatsApp us.' }),
 
