@@ -1,6 +1,6 @@
 const {
   Project, ProjectMilestone, ProjectTask, ProjectVariation, ProjectTimeLog,
-  ProjectTaskActivity, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
+  ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
   Customer, Employee, Expense, PurchaseOrder, Invoice, RecurringInvoice,
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -396,6 +396,8 @@ const remove = async (req, res) => {
     ProjectMilestone.deleteMany(filter),
     ProjectTask.deleteMany(filter),
     ProjectTaskActivity.deleteMany(filter),
+    ProjectSprint.deleteMany(filter),
+    ProjectRelease.deleteMany(filter),
     ProjectVariation.deleteMany(filter),
     ProjectTimeLog.deleteMany(filter),
     // Everything else the project owns. Left behind these become rows keyed to
@@ -495,6 +497,7 @@ const removeMilestone = async (req, res) => {
 
 const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done', 'blocked'];
 const TASK_PRIORITIES = ['low', 'normal', 'high', 'urgent'];
+const TASK_TYPES = ['task', 'feature', 'bug', 'chore'];
 const STATUS_LABEL = { todo: 'To do', in_progress: 'In progress', review: 'In review', done: 'Done', blocked: 'Blocked' };
 const MAX_LABELS = 8;
 const MAX_CHECKLIST = 50;
@@ -533,6 +536,36 @@ async function readTaskInput(req, project, existing) {
   if (b.priority !== undefined) {
     if (!TASK_PRIORITIES.includes(b.priority)) return bad('Priority must be low, normal, high or urgent.');
     out.priority = b.priority;
+  }
+  if (b.type !== undefined) {
+    if (!TASK_TYPES.includes(b.type)) return bad('A task is a task, feature, bug or chore.');
+    out.type = b.type;
+  }
+  if (b.story_points !== undefined) {
+    if (b.story_points === null || b.story_points === '') out.story_points = null;
+    else {
+      const p = Number(b.story_points);
+      if (!Number.isFinite(p) || p < 0 || p > 100) return bad('Points must be between 0 and 100.');
+      out.story_points = p;
+    }
+  }
+  if (b.sprint_id !== undefined) {
+    if (!b.sprint_id) out.sprint_id = null;
+    else {
+      const sp = isId(b.sprint_id) && await ProjectSprint.findOne({ _id: b.sprint_id, project_id: project._id, tenant_id: req.tenant_id }).select('status name').lean();
+      if (!sp) return bad('That sprint was not found on this project.');
+      if (sp.status === 'completed' && String(existing?.sprint_id || '') !== String(sp._id)) return bad(`${sp.name} is finished. Plan the work into a current or later sprint.`);
+      out.sprint_id = b.sprint_id;
+    }
+  }
+  if (b.release_id !== undefined) {
+    if (!b.release_id) out.release_id = null;
+    else {
+      const rl = isId(b.release_id) && await ProjectRelease.findOne({ _id: b.release_id, project_id: project._id, tenant_id: req.tenant_id }).select('status name').lean();
+      if (!rl) return bad('That release was not found on this project.');
+      if (rl.status === 'released' && String(existing?.release_id || '') !== String(rl._id)) return bad(`${rl.name} has shipped. Put the work in a later release.`);
+      out.release_id = b.release_id;
+    }
   }
   if (b.weight !== undefined) {
     const w = Number(b.weight);
@@ -671,6 +704,18 @@ async function describeChanges(req, task, fields) {
       const list = (ids) => (ids.length ? ids.map((x) => n[x] || 'a removed task').join(', ') : 'nothing');
       changes.push({ field: 'waits_for', from: list(before), to: list(after) });
     }
+  }
+  if (fields.type !== undefined && fields.type !== (task.type || 'task')) changes.push({ field: 'type', from: task.type || 'task', to: fields.type });
+  if (fields.story_points !== undefined && !same(fields.story_points, task.story_points)) {
+    changes.push({ field: 'story_points', from: task.story_points == null ? 'none' : String(task.story_points), to: fields.story_points == null ? 'none' : String(fields.story_points) });
+  }
+  if (fields.sprint_id !== undefined && !same(fields.sprint_id, task.sprint_id)) {
+    const n = await names(ProjectSprint, [task.sprint_id, fields.sprint_id]);
+    changes.push({ field: 'sprint', from: n[String(task.sprint_id)] || 'backlog', to: n[String(fields.sprint_id)] || 'backlog' });
+  }
+  if (fields.release_id !== undefined && !same(fields.release_id, task.release_id)) {
+    const n = await names(ProjectRelease, [task.release_id, fields.release_id]);
+    changes.push({ field: 'release', from: n[String(task.release_id)] || 'none', to: n[String(fields.release_id)] || 'none' });
   }
   if (fields.milestone_id !== undefined && !same(fields.milestone_id, task.milestone_id)) {
     const n = await names(ProjectMilestone, [task.milestone_id, fields.milestone_id]);
@@ -2289,4 +2334,6 @@ module.exports = {
   listDiary, saveDiary, removeDiary,
   listReports, createReport, extractReportText, commentOnReport, removeReport, leadOrManager,
   listDocuments, uploadDocument, removeDocument,
+  // Shared with the delivery controller.
+  findScoped, isLeadOf, callerEmployeeId,
 };

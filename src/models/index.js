@@ -1964,6 +1964,12 @@ const projectTaskSchema = new Schema({
   position:     { type: Number, default: 0 },
   // Tasks on the same project that must finish before this one can start.
   depends_on:   [{ type: Schema.Types.ObjectId, ref: 'ProjectTask' }],
+  // Software delivery: what kind of work it is, its size in points, the
+  // sprint it is planned into (none = the backlog) and the release it ships in.
+  type:         { type: String, enum: ['task', 'feature', 'bug', 'chore'], default: 'task' },
+  story_points: { type: Number, min: 0, max: 100, default: null },
+  sprint_id:    { type: Schema.Types.ObjectId, ref: 'ProjectSprint', default: null },
+  release_id:   { type: Schema.Types.ObjectId, ref: 'ProjectRelease', default: null },
   created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
   // "<stage>:<due date>" of the last due reminder, so each is sent once and
   // moving the date re-arms it.
@@ -1973,6 +1979,48 @@ projectTaskSchema.index({ tenant_id: 1, project_id: 1, milestone_id: 1 });
 // A person's work across every project, and the daily due reminder.
 projectTaskSchema.index({ tenant_id: 1, assignee_id: 1, status: 1 });
 projectTaskSchema.index({ status: 1, due_date: 1 });
+projectTaskSchema.index({ tenant_id: 1, project_id: 1, sprint_id: 1 });
+
+// A fixed stretch of work on a software project. One runs at a time; when it
+// ends, unfinished work moves on and what was done becomes its velocity.
+const projectSprintSchema = new Schema({
+  tenant_id:  { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id: { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  name:       { type: String, required: true, maxlength: 80 },
+  goal:       { type: String, maxlength: 500, default: '' },
+  start_date: { type: Date, required: true },
+  end_date:   { type: Date, required: true },
+  status:     { type: String, enum: ['planned', 'active', 'completed'], default: 'planned' },
+  started_at: Date,
+  completed_at: Date,
+  // Snapshot when it starts: what the team took on.
+  committed_points: { type: Number, default: 0 },
+  committed_count:  { type: Number, default: 0 },
+  // Snapshot when it ends: what got done, and what moved on.
+  completed_points: { type: Number, default: 0 },
+  completed_count:  { type: Number, default: 0 },
+  carried_count:    { type: Number, default: 0 },
+  // Points left at the end of each day, kept when it ends because the
+  // unfinished work then leaves the sprint.
+  burndown: [{ _id: false, day: String, remaining: Number }],
+  created_by: { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+projectSprintSchema.index({ tenant_id: 1, project_id: 1, start_date: 1 });
+
+// A version that ships to the client, with notes written from what went in.
+const projectReleaseSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  name:        { type: String, required: true, maxlength: 60 },
+  description: { type: String, maxlength: 1000, default: '' },
+  target_date: Date,
+  status:      { type: String, enum: ['planned', 'released'], default: 'planned' },
+  released_at: Date,
+  released_by: { type: Schema.Types.ObjectId, ref: 'User' },
+  notes:       { type: String, maxlength: 20000, default: '' },
+  created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+projectReleaseSchema.index({ tenant_id: 1, project_id: 1, name: 1 }, { unique: true });
 
 // What happened on a task: comments, and changes to what matters (who has it,
 // its status, when it is due), so "who moved this and when" has an answer.
@@ -2592,7 +2640,7 @@ const allSchemas = [
   payoutMethodSchema, payoutSchema,
   smsPurchaseSchema, smsTemplateSchema, smsMessageSchema,
   emailTemplateSchema, emailMessageSchema,
-  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectVariationSchema, projectTimeLogSchema,
+  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectSprintSchema, projectReleaseSchema, projectVariationSchema, projectTimeLogSchema,
   projectDiarySchema, projectDocumentSchema, projectBaselineSchema, projectEotClaimSchema,
   projectMessageSchema, projectReportSchema, workTaskSchema,
   contractSchema, contractDocumentSchema, contractNoteSchema,
@@ -2678,6 +2726,8 @@ module.exports = {
   ProjectTask:           mongoose.model('ProjectTask', projectTaskSchema),
   ProjectTaskActivity:   mongoose.model('ProjectTaskActivity', projectTaskActivitySchema),
   ProjectTimer:          mongoose.model('ProjectTimer', projectTimerSchema),
+  ProjectSprint:         mongoose.model('ProjectSprint', projectSprintSchema),
+  ProjectRelease:        mongoose.model('ProjectRelease', projectReleaseSchema),
   ProjectVariation:      mongoose.model('ProjectVariation', projectVariationSchema),
   ProjectTimeLog:        mongoose.model('ProjectTimeLog', projectTimeLogSchema),
   ProjectDiary:          mongoose.model('ProjectDiary', projectDiarySchema),

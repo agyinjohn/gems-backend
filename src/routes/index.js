@@ -1079,6 +1079,19 @@ router.delete('/projects/:id/eot/:claimId',  authenticate, requireTenant, requir
 
 router.get('/projects/:id/billing',          authenticate, requireTenant, requireFeature('projects'), projects.billing);
 router.post('/projects/:id/invoices',        authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.createProgressInvoice);
+const delivery = require('../controllers/deliveryController');
+const pj = [authenticate, requireTenant, requireFeature('projects')];
+router.get('/projects/:id/delivery', ...pj, delivery.overview);
+router.post('/projects/:id/sprints', ...pj, delivery.createSprint);
+router.put('/projects/:id/sprints/:sprintId', ...pj, delivery.updateSprint);
+router.delete('/projects/:id/sprints/:sprintId', ...pj, delivery.removeSprint);
+router.get('/projects/:id/sprints/:sprintId/burndown', ...pj, delivery.burndown);
+router.post('/projects/:id/sprints/:sprintId/start', ...pj, delivery.startSprint);
+router.post('/projects/:id/sprints/:sprintId/complete', ...pj, delivery.completeSprint);
+router.post('/projects/:id/releases', ...pj, delivery.createRelease);
+router.put('/projects/:id/releases/:releaseId', ...pj, delivery.updateRelease);
+router.delete('/projects/:id/releases/:releaseId', ...pj, delivery.removeRelease);
+router.post('/projects/:id/releases/:releaseId/ship', ...pj, delivery.shipRelease);
 router.post('/projects/:id/invoices/hours',  authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.invoiceHours);
 router.put('/projects/:id/retainer',         authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.setRetainer);
 router.delete('/projects/:id/retainer',      authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.stopRetainer);
