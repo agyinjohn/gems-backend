@@ -246,7 +246,7 @@ const get = async (req, res) => {
     success: true,
     data: {
       project: { ...project.toJSON(), advanced_tools: advancedOn(project) },
-      viewer: { is_staff: isProjectStaff(req), is_lead: isLead },
+      viewer: { is_staff: isProjectStaff(req), is_lead: isLead, employee_id: (await callerEmployeeId(req)) ? String(await callerEmployeeId(req)) : null },
       report_status: reportStatus(project, latest),
       milestones: withIds(milestones),
       tasks: withIds(tasks),
