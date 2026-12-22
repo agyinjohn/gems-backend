@@ -1924,12 +1924,55 @@ const projectTaskSchema = new Schema({
   description:  String,
   weight:       { type: Number, default: 1, min: 0 },
   assignee_id:  { type: Schema.Types.ObjectId, ref: 'Employee' },
+  start_date:   Date,
   due_date:     Date,
   completed_at: Date,
-  status:       { type: String, enum: ['todo', 'in_progress', 'done', 'blocked'], default: 'todo' },
+  // 'review' is work handed over and waiting for someone to check it — done
+  // from the doer's side, not yet accepted.
+  status:       { type: String, enum: ['todo', 'in_progress', 'review', 'done', 'blocked'], default: 'todo' },
+  priority:     { type: String, enum: ['low', 'normal', 'high', 'urgent'], default: 'normal' },
+  // The doer's guess at the effort, so hours booked can be read against it.
+  estimate_hours: { type: Number, min: 0 },
+  labels:       { type: [String], default: [] },
+  // Small steps that don't deserve a task of their own.
+  checklist: [{
+    text:    { type: String, required: true, maxlength: 300 },
+    done:    { type: Boolean, default: false },
+    done_at: Date,
+  }],
+  // Order within its column on the board; lower comes first.
+  position:     { type: Number, default: 0 },
   created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
+  // "<stage>:<due date>" of the last due reminder, so each is sent once and
+  // moving the date re-arms it.
+  due_alert:    { type: String, select: false },
 }, { timestamps: true });
 projectTaskSchema.index({ tenant_id: 1, project_id: 1, milestone_id: 1 });
+// A person's work across every project, and the daily due reminder.
+projectTaskSchema.index({ tenant_id: 1, assignee_id: 1, status: 1 });
+projectTaskSchema.index({ status: 1, due_date: 1 });
+
+// What happened on a task: comments, and changes to what matters (who has it,
+// its status, when it is due), so "who moved this and when" has an answer.
+const projectTaskActivitySchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask', required: true },
+  kind:        { type: String, enum: ['comment', 'change'], required: true },
+  body:        { type: String, maxlength: 4000 },
+  // Employees named with @ in a comment; each is told.
+  mentions:    [{ type: Schema.Types.ObjectId, ref: 'Employee' }],
+  changes: [{
+    _id: false,
+    field: String,
+    from:  String,
+    to:    String,
+  }],
+  author_id:   { type: Schema.Types.ObjectId, ref: 'User' },
+  author_name: String,
+  edited_at:   Date,
+}, { timestamps: true });
+projectTaskActivitySchema.index({ tenant_id: 1, task_id: 1, createdAt: 1 });
 
 // A change to the agreed scope. Without these the contract value is fiction
 // within a month, and every budget comparison built on it is wrong.
@@ -2025,6 +2068,8 @@ const projectDocumentSchema = new Schema({
   notes:       String,
   // Site photographs belong to the day they were taken.
   diary_id:    { type: Schema.Types.ObjectId, ref: 'ProjectDiary' },
+  // Attached to one task rather than filed with the project at large.
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask' },
   uploaded_by: { type: Schema.Types.ObjectId, ref: 'User' },
   // Everything here is internal until somebody says otherwise. A project's
   // documents include subcontractor quotes and marked-up drawings the client
@@ -2037,6 +2082,7 @@ const projectDocumentSchema = new Schema({
   client_name:  String,
 }, { timestamps: true });
 projectDocumentSchema.index({ tenant_id: 1, project_id: 1, category: 1 });
+projectDocumentSchema.index({ tenant_id: 1, task_id: 1 }, { partialFilterExpression: { task_id: { $exists: true } } });
 
 // A conversation about the job, kept with the job.
 //
@@ -2495,7 +2541,7 @@ const allSchemas = [
   payoutMethodSchema, payoutSchema,
   smsPurchaseSchema, smsTemplateSchema, smsMessageSchema,
   emailTemplateSchema, emailMessageSchema,
-  projectSchema, projectMilestoneSchema, projectTaskSchema, projectVariationSchema, projectTimeLogSchema,
+  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectVariationSchema, projectTimeLogSchema,
   projectDiarySchema, projectDocumentSchema, projectBaselineSchema, projectEotClaimSchema,
   projectMessageSchema, projectReportSchema, workTaskSchema,
   contractSchema, contractDocumentSchema, contractNoteSchema,
@@ -2579,6 +2625,7 @@ module.exports = {
   Project:               mongoose.model('Project', projectSchema),
   ProjectMilestone:      mongoose.model('ProjectMilestone', projectMilestoneSchema),
   ProjectTask:           mongoose.model('ProjectTask', projectTaskSchema),
+  ProjectTaskActivity:   mongoose.model('ProjectTaskActivity', projectTaskActivitySchema),
   ProjectVariation:      mongoose.model('ProjectVariation', projectVariationSchema),
   ProjectTimeLog:        mongoose.model('ProjectTimeLog', projectTimeLogSchema),
   ProjectDiary:          mongoose.model('ProjectDiary', projectDiarySchema),

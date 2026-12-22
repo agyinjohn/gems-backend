@@ -1032,6 +1032,8 @@ router.delete('/contracts/:id/signatories/:signatoryId',                authenti
 // ── PROJECTS ──────────────────────────────────────────────────────────────────
 router.get('/projects/types',              authenticate, requireTenant, requireFeature('projects'), projects.listTypes);
 router.get('/projects',                    authenticate, requireTenant, requireFeature('projects'), projects.list);
+// The caller's own project work, across projects (My Tasks).
+router.get('/project-tasks/mine',           authenticate, requireTenant, requireFeature('projects'), projects.myTasks);
 router.post('/projects',                   authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.create);
 router.get('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projects.get);
 router.put('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.update);
@@ -1043,6 +1045,10 @@ router.put('/projects/:id/milestones/:milestoneId',  authenticate, requireTenant
 router.delete('/projects/:id/milestones/:milestoneId', authenticate, requireTenant, requireFeature('projects'), projects.leadOrManager, projects.removeMilestone);
 
 router.post('/projects/:id/tasks',           authenticate, requireTenant, requireFeature('projects'), projects.addTask);
+router.get('/projects/:id/tasks/:taskId',    authenticate, requireTenant, requireFeature('projects'), projects.getTask);
+router.post('/projects/:id/tasks/:taskId/comments',              authenticate, requireTenant, requireFeature('projects'), projects.commentOnTask);
+router.put('/projects/:id/tasks/:taskId/comments/:commentId',    authenticate, requireTenant, requireFeature('projects'), projects.editTaskComment);
+router.delete('/projects/:id/tasks/:taskId/comments/:commentId', authenticate, requireTenant, requireFeature('projects'), projects.editTaskComment);
 router.put('/projects/:id/tasks/:taskId',    authenticate, requireTenant, requireFeature('projects'), projects.updateTask);
 router.delete('/projects/:id/tasks/:taskId', authenticate, requireTenant, requireFeature('projects'), projects.leadOrManager, projects.removeTask);
 

@@ -1,6 +1,6 @@
 const {
   Project, ProjectMilestone, ProjectTask, ProjectVariation, ProjectTimeLog,
-  ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
+  ProjectTaskActivity, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
   Customer, Employee, Expense, PurchaseOrder, Invoice,
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -217,10 +217,30 @@ const get = async (req, res) => {
 
   const [milestones, tasks, variations, financials] = await Promise.all([
     ProjectMilestone.find({ project_id: project._id, tenant_id: req.tenant_id }).sort({ sequence: 1, createdAt: 1 }).lean(),
-    ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id }).populate('assignee_id', 'name').sort({ createdAt: 1 }).lean(),
+    ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id }).populate('assignee_id', 'name').sort({ position: 1, createdAt: 1 }).lean(),
     ProjectVariation.find({ project_id: project._id, tenant_id: req.tenant_id }).sort({ createdAt: -1 }).lean(),
     projectService.getFinancials(project._id, req.tenant_id),
   ]);
+
+  // How much is going on under each task, for the cards.
+  const taskIds = tasks.map((t) => t._id);
+  const [commentCounts, fileCounts] = taskIds.length ? await Promise.all([
+    ProjectTaskActivity.aggregate([
+      { $match: { tenant_id: project.tenant_id, task_id: { $in: taskIds }, kind: 'comment' } },
+      { $group: { _id: '$task_id', n: { $sum: 1 } } },
+    ]),
+    ProjectDocument.aggregate([
+      { $match: { tenant_id: project.tenant_id, project_id: project._id, task_id: { $in: taskIds } } },
+      { $group: { _id: '$task_id', n: { $sum: 1 } } },
+    ]),
+  ]) : [[], []];
+  const countOf = (rows) => Object.fromEntries(rows.map((r) => [String(r._id), r.n]));
+  const comments = countOf(commentCounts);
+  const files = countOf(fileCounts);
+  for (const t of tasks) {
+    t.comment_count = comments[String(t._id)] || 0;
+    t.file_count = files[String(t._id)] || 0;
+  }
 
   res.json({
     success: true,
@@ -344,6 +364,7 @@ const remove = async (req, res) => {
   await Promise.all([
     ProjectMilestone.deleteMany(filter),
     ProjectTask.deleteMany(filter),
+    ProjectTaskActivity.deleteMany(filter),
     ProjectVariation.deleteMany(filter),
     ProjectTimeLog.deleteMany(filter),
     // Everything else the project owns. Left behind these become rows keyed to
@@ -441,48 +462,377 @@ const removeMilestone = async (req, res) => {
 
 /* ── Tasks ────────────────────────────────────────────────────────────────── */
 
+const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done', 'blocked'];
+const TASK_PRIORITIES = ['low', 'normal', 'high', 'urgent'];
+const STATUS_LABEL = { todo: 'To do', in_progress: 'In progress', review: 'In review', done: 'Done', blocked: 'Blocked' };
+const MAX_LABELS = 8;
+const MAX_CHECKLIST = 50;
+const isId = (v) => typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+const dayText = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'none');
+const taskLink = (projectId, taskId) => `/projects/${projectId}?tab=progress&task=${taskId}`;
+
+/** The people a project's work can go to: its lead and its team. */
+const projectPeople = (project) => [project.manager_id, ...(project.team || [])]
+  .filter(Boolean).map((p) => String(p._id || p));
+
+/**
+ * Read and check what a task may be set to. Only fields present are returned,
+ * so the same reader serves a new task and a partial update.
+ */
+async function readTaskInput(req, project, existing) {
+  const b = req.body || {};
+  const out = {};
+  const bad = (message) => ({ error: message });
+
+  if (b.name !== undefined || !existing) {
+    const name = String(b.name || '').trim();
+    if (!name) return bad('A task name is required.');
+    if (name.length > 200) return bad('Keep the task name under 200 characters.');
+    out.name = name;
+  }
+  if (b.description !== undefined) {
+    const d = String(b.description || '');
+    if (d.length > 8000) return bad('The description is too long.');
+    out.description = d;
+  }
+  if (b.status !== undefined) {
+    if (!TASK_STATUSES.includes(b.status)) return bad('That is not a task status.');
+    out.status = b.status;
+  }
+  if (b.priority !== undefined) {
+    if (!TASK_PRIORITIES.includes(b.priority)) return bad('Priority must be low, normal, high or urgent.');
+    out.priority = b.priority;
+  }
+  if (b.weight !== undefined) {
+    const w = Number(b.weight);
+    if (!Number.isFinite(w) || w < 0) return bad('Weight must be zero or more.');
+    out.weight = w;
+  }
+  if (b.estimate_hours !== undefined) {
+    if (b.estimate_hours === null || b.estimate_hours === '') out.estimate_hours = null;
+    else {
+      const h = Number(b.estimate_hours);
+      if (!Number.isFinite(h) || h < 0 || h > 10000) return bad('The estimate must be a number of hours.');
+      out.estimate_hours = h;
+    }
+  }
+  if (b.position !== undefined) {
+    const pos = Number(b.position);
+    if (!Number.isFinite(pos)) return bad('Position must be a number.');
+    out.position = pos;
+  }
+  for (const f of ['start_date', 'due_date']) {
+    if (b[f] === undefined) continue;
+    if (b[f] === null || b[f] === '') { out[f] = null; continue; }
+    const d = new Date(b[f]);
+    if (Number.isNaN(d.getTime())) return bad(`${f === 'due_date' ? 'Due' : 'Start'} date is not a date.`);
+    out[f] = d;
+  }
+  const start = out.start_date !== undefined ? out.start_date : existing?.start_date;
+  const due = out.due_date !== undefined ? out.due_date : existing?.due_date;
+  if (start && due && new Date(due) < new Date(start)) return bad('The due date is before the start date.');
+
+  if (b.milestone_id !== undefined) {
+    if (!b.milestone_id) out.milestone_id = null;
+    else {
+      if (!isId(b.milestone_id)) return bad('That stage was not found on this project.');
+      const m = await ProjectMilestone.exists({ _id: b.milestone_id, project_id: project._id, tenant_id: req.tenant_id });
+      if (!m) return bad('That stage was not found on this project.');
+      out.milestone_id = b.milestone_id;
+    }
+  }
+  if (b.assignee_id !== undefined) {
+    if (!b.assignee_id) out.assignee_id = null;
+    else {
+      // Someone off the project can't open it, so a task given to them would
+      // sit where they can never see it.
+      if (!isId(b.assignee_id) || !projectPeople(project).includes(String(b.assignee_id))) {
+        return bad('Tasks go to the project lead or someone on the team. Add them to the team first.');
+      }
+      out.assignee_id = b.assignee_id;
+    }
+  }
+  if (b.labels !== undefined) {
+    if (!Array.isArray(b.labels)) return bad('Labels must be a list.');
+    const seen = new Set();
+    const labels = [];
+    for (const raw of b.labels) {
+      const l = String(raw || '').trim().replace(/\s+/g, ' ');
+      if (!l) continue;
+      if (l.length > 30) return bad('Keep each label under 30 characters.');
+      if (seen.has(l.toLowerCase())) continue;
+      seen.add(l.toLowerCase());
+      labels.push(l);
+    }
+    if (labels.length > MAX_LABELS) return bad(`A task can have up to ${MAX_LABELS} labels.`);
+    out.labels = labels;
+  }
+  if (b.checklist !== undefined) {
+    if (!Array.isArray(b.checklist)) return bad('The checklist must be a list.');
+    if (b.checklist.length > MAX_CHECKLIST) return bad(`A checklist can have up to ${MAX_CHECKLIST} items.`);
+    const before = new Map((existing?.checklist || []).map((c) => [String(c._id), c]));
+    const items = [];
+    for (const c of b.checklist) {
+      const text = String(c?.text || '').trim();
+      if (!text) continue;
+      if (text.length > 300) return bad('Keep each checklist item under 300 characters.');
+      const prev = c?.id || c?._id ? before.get(String(c.id || c._id)) : null;
+      const done = !!c.done;
+      items.push({
+        ...(prev ? { _id: prev._id } : {}),
+        text, done,
+        done_at: done ? (prev?.done && prev.done_at ? prev.done_at : new Date()) : null,
+      });
+    }
+    out.checklist = items;
+  }
+  return { fields: out };
+}
+
+/** Plain words for what changed, kept with the task. */
+async function describeChanges(req, task, fields) {
+  const changes = [];
+  const names = async (Model, ids) => {
+    const list = ids.filter(Boolean);
+    if (!list.length) return {};
+    const rows = await Model.find({ _id: { $in: list }, tenant_id: req.tenant_id }).select('name').lean();
+    return Object.fromEntries(rows.map((r) => [String(r._id), r.name]));
+  };
+  const same = (a, b) => String(a ?? '') === String(b ?? '');
+  const sameDay = (a, b) => (a ? new Date(a).toISOString().slice(0, 10) : '') === (b ? new Date(b).toISOString().slice(0, 10) : '');
+
+  if (fields.name !== undefined && fields.name !== task.name) changes.push({ field: 'name', from: task.name, to: fields.name });
+  if (fields.status !== undefined && fields.status !== task.status) {
+    changes.push({ field: 'status', from: STATUS_LABEL[task.status], to: STATUS_LABEL[fields.status] });
+  }
+  if (fields.priority !== undefined && fields.priority !== task.priority) changes.push({ field: 'priority', from: task.priority, to: fields.priority });
+  for (const f of ['start_date', 'due_date']) {
+    if (fields[f] !== undefined && !sameDay(fields[f], task[f])) changes.push({ field: f, from: dayText(task[f]), to: dayText(fields[f]) });
+  }
+  if (fields.estimate_hours !== undefined && !same(fields.estimate_hours, task.estimate_hours)) {
+    changes.push({ field: 'estimate_hours', from: task.estimate_hours == null ? 'none' : `${task.estimate_hours}h`, to: fields.estimate_hours == null ? 'none' : `${fields.estimate_hours}h` });
+  }
+  if (fields.assignee_id !== undefined && !same(fields.assignee_id, task.assignee_id)) {
+    const n = await names(Employee, [task.assignee_id, fields.assignee_id]);
+    changes.push({ field: 'assignee', from: n[String(task.assignee_id)] || 'nobody', to: n[String(fields.assignee_id)] || 'nobody' });
+  }
+  if (fields.milestone_id !== undefined && !same(fields.milestone_id, task.milestone_id)) {
+    const n = await names(ProjectMilestone, [task.milestone_id, fields.milestone_id]);
+    changes.push({ field: 'stage', from: n[String(task.milestone_id)] || 'none', to: n[String(fields.milestone_id)] || 'none' });
+  }
+  return changes;
+}
+
+const logActivity = (req, task, data) => ProjectTaskActivity.create({
+  tenant_id: req.tenant_id,
+  project_id: task.project_id,
+  task_id: task._id,
+  author_id: req.user._id,
+  author_name: req.user.name,
+  ...data,
+});
+
+function tellAssignee(req, project, task) {
+  if (!task.assignee_id) return;
+  notifyLater('project_task_assigned', {
+    tenantId: req.tenant_id,
+    employees: [task.assignee_id],
+    actor: req.user,
+    title: `${req.user.name} gave you a task on ${project.code}`,
+    message: `${task.name}${task.due_date ? ` · due ${dayText(task.due_date)}` : ''}`,
+    link: taskLink(project._id, task._id),
+  });
+}
+
 const addTask = async (req, res) => {
   const project = await findScoped(req);
   if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
-  const { name, description, milestone_id, weight, assignee_id, due_date, status } = req.body;
-  if (!name) return res.status(400).json({ success: false, message: 'A task name is required.' });
+  const { fields, error } = await readTaskInput(req, project, null);
+  if (error) return res.status(400).json({ success: false, message: error });
+
+  // New work goes to the bottom of its column.
+  const status = fields.status || 'todo';
+  const last = await ProjectTask.findOne({ project_id: project._id, tenant_id: req.tenant_id, status })
+    .sort({ position: -1 }).select('position').lean();
 
   const task = await ProjectTask.create({
+    weight: 1,
+    priority: 'normal',
+    ...fields,
+    status,
+    position: fields.position ?? (last ? (last.position || 0) + 1 : 0),
+    completed_at: status === 'done' ? new Date() : null,
     tenant_id: req.tenant_id,
     project_id: project._id,
-    milestone_id: milestone_id || null,
-    name, description,
-    weight: weight !== undefined ? Number(weight) : 1,
-    assignee_id: assignee_id || null,
-    due_date: due_date || null,
-    status: status || 'todo',
     created_by: req.user._id,
   });
+  await logActivity(req, task, { kind: 'change', changes: [{ field: 'created', from: '', to: task.name }] });
 
   const progress = await projectService.recalculate(project._id, req.tenant_id);
   res.status(201).json({ success: true, data: task, project_progress: progress });
+  if (String(task.assignee_id || '') !== String(await callerEmployeeId(req) || '')) tellAssignee(req, project, task);
+};
+
+/** One task with everything said and done on it, and the files attached. */
+const getTask = async (req, res) => {
+  const { project, doc } = await findChild(req, ProjectTask, 'taskId');
+  if (!doc) return notFound(res, project, 'Task');
+  await doc.populate([{ path: 'assignee_id', select: 'name' }, { path: 'created_by', select: 'name' }]);
+  const [activity, files] = await Promise.all([
+    ProjectTaskActivity.find({ task_id: doc._id, tenant_id: req.tenant_id })
+      .populate('mentions', 'name').sort({ createdAt: 1 }).lean(),
+    ProjectDocument.find({ task_id: doc._id, tenant_id: req.tenant_id, project_id: project._id })
+      .populate('uploaded_by', 'name').sort({ createdAt: -1 }).lean(),
+  ]);
+  res.json({
+    success: true,
+    data: {
+      task: doc.toJSON(),
+      activity: withIds(activity).map((a) => ({ ...a, mine: String(a.author_id) === String(req.user._id) })),
+      files: withIds(files),
+    },
+  });
 };
 
 const updateTask = async (req, res) => {
   const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
   if (!task) return notFound(res, project, 'Task');
+  const { fields, error } = await readTaskInput(req, project, task);
+  if (error) return res.status(400).json({ success: false, message: error });
 
-  for (const f of ['name', 'description', 'milestone_id', 'weight', 'assignee_id', 'due_date', 'status']) {
-    if (req.body[f] !== undefined) task[f] = req.body[f];
-  }
+  const changes = await describeChanges(req, task, fields);
+  const assigneeBefore = String(task.assignee_id || '');
+  // The due reminder starts over for a new date.
+  if (fields.due_date !== undefined) task.due_alert = undefined;
+  Object.assign(task, fields);
   task.completed_at = task.status === 'done' ? (task.completed_at || new Date()) : null;
 
   await task.save();
+  if (changes.length) await logActivity(req, task, { kind: 'change', changes });
   const progress = await projectService.recalculate(task.project_id, req.tenant_id);
   res.json({ success: true, data: task, project_progress: progress });
+
+  const assigneeNow = String(task.assignee_id || '');
+  if (assigneeNow && assigneeNow !== assigneeBefore && assigneeNow !== String(await callerEmployeeId(req) || '')) {
+    tellAssignee(req, project, task);
+  }
 };
 
 const removeTask = async (req, res) => {
   const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
   if (!task) return notFound(res, project, 'Task');
   await task.deleteOne();
+  await ProjectTaskActivity.deleteMany({ task_id: task._id, tenant_id: req.tenant_id });
+  // Files stay with the project; they only stop pointing at a task that's gone.
+  await ProjectDocument.updateMany({ task_id: task._id, tenant_id: req.tenant_id }, { $unset: { task_id: '' } });
   const progress = await projectService.recalculate(task.project_id, req.tenant_id);
   res.json({ success: true, project_progress: progress });
+};
+
+/**
+ * A comment on a task. Whoever has the task, whoever made it, anyone who has
+ * commented before and anyone named with @ hears about it.
+ */
+const commentOnTask = async (req, res) => {
+  const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
+  if (!task) return notFound(res, project, 'Task');
+  const body = String(req.body?.body || '').trim();
+  if (!body) return res.status(400).json({ success: false, message: 'Write something first.' });
+  if (body.length > 4000) return res.status(400).json({ success: false, message: 'Keep a comment under 4000 characters.' });
+
+  // Only people on the project can be named: anyone else couldn't open it.
+  const onProject = new Set(projectPeople(project));
+  const mentions = [...new Set((Array.isArray(req.body.mentions) ? req.body.mentions : []).map(String))]
+    .filter((id) => onProject.has(id));
+
+  const entry = await logActivity(req, task, { kind: 'comment', body, mentions });
+  await entry.populate('mentions', 'name');
+  res.status(201).json({ success: true, data: { ...entry.toJSON(), mine: true } });
+
+  const earlier = await ProjectTaskActivity.distinct('author_id', { task_id: task._id, tenant_id: req.tenant_id, kind: 'comment' });
+  const short = body.length > 140 ? `${body.slice(0, 137)}...` : body;
+  if (mentions.length) {
+    notifyLater('project_task_comment', {
+      tenantId: req.tenant_id, employees: mentions, actor: req.user,
+      title: `${req.user.name} mentioned you on ${task.name}`,
+      message: short, link: taskLink(project._id, task._id),
+    });
+  }
+  // Followers who weren't named hear in the ordinary way; nobody hears twice.
+  const named = mentions.length
+    ? (await Employee.find({ _id: { $in: mentions }, tenant_id: req.tenant_id }).select('user_id').lean()).map((e) => String(e.user_id || ''))
+    : [];
+  const assigneeUser = task.assignee_id
+    ? (await Employee.findOne({ _id: task.assignee_id, tenant_id: req.tenant_id }).select('user_id').lean())?.user_id
+    : null;
+  const followers = [...new Set([task.created_by, assigneeUser, ...earlier].filter(Boolean).map(String))]
+    .filter((id) => !named.includes(id));
+  if (followers.length) {
+    notifyLater('project_task_comment', {
+      tenantId: req.tenant_id, users: followers, actor: req.user,
+      title: `${req.user.name} commented on ${task.name}`,
+      message: short, link: taskLink(project._id, task._id),
+    });
+  }
+};
+
+/** Change or take back your own comment. Managers can remove any. */
+const editTaskComment = async (req, res) => {
+  const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
+  if (!task) return notFound(res, project, 'Task');
+  const entry = await ProjectTaskActivity.findOne({ _id: req.params.commentId, task_id: task._id, tenant_id: req.tenant_id, kind: 'comment' });
+  if (!entry) return res.status(404).json({ success: false, message: 'Comment not found.' });
+  const mine = String(entry.author_id) === String(req.user._id);
+
+  if (req.method === 'DELETE') {
+    if (!mine && !isProjectStaff(req) && !(await isLeadOf(req, project))) {
+      return res.status(403).json({ success: false, message: 'You can only remove your own comments.' });
+    }
+    await entry.deleteOne();
+    return res.json({ success: true });
+  }
+  if (!mine) return res.status(403).json({ success: false, message: 'You can only change your own comments.' });
+  const body = String(req.body?.body || '').trim();
+  if (!body) return res.status(400).json({ success: false, message: 'Write something first.' });
+  if (body.length > 4000) return res.status(400).json({ success: false, message: 'Keep a comment under 4000 characters.' });
+  entry.body = body;
+  entry.edited_at = new Date();
+  await entry.save();
+  await entry.populate('mentions', 'name');
+  res.json({ success: true, data: { ...entry.toJSON(), mine: true } });
+};
+
+/**
+ * The caller's project work across every project they can open: what is
+ * theirs and not done, soonest due first, with the project it belongs to.
+ */
+const myTasks = async (req, res) => {
+  const empId = await callerEmployeeId(req);
+  if (!empId) return res.json({ success: true, data: [], linked: false });
+  const filter = { tenant_id: req.tenant_id, assignee_id: empId };
+  filter.status = req.query.include_done === '1' ? { $in: TASK_STATUSES } : { $ne: 'done' };
+  const tasks = await ProjectTask.find(filter)
+    .populate('project_id', 'code name status manager_id team')
+    .sort({ due_date: 1, position: 1 })
+    .limit(300)
+    .lean();
+  // A task on a closed project, or one they have since been taken off, isn't
+  // theirs to work any more.
+  const live = tasks.filter((t) => t.project_id
+    && ['draft', 'active', 'on_hold'].includes(t.project_id.status)
+    && projectPeople(t.project_id).includes(String(empId)));
+  // Undated work goes after dated work.
+  live.sort((a, b) => (a.due_date ? 0 : 1) - (b.due_date ? 0 : 1)
+    || new Date(a.due_date || 0) - new Date(b.due_date || 0));
+  res.json({
+    success: true,
+    linked: true,
+    data: live.map((t) => ({
+      ...withId(t),
+      project: { id: String(t.project_id._id), code: t.project_id.code, name: t.project_id.name, status: t.project_id.status },
+      project_id: String(t.project_id._id),
+    })),
+  });
 };
 
 /* ── Variations ───────────────────────────────────────────────────────────── */
@@ -1554,6 +1904,14 @@ const uploadDocument = async (req, res) => {
     });
   }
 
+  let taskId = null;
+  if (req.body.task_id) {
+    const task = isId(req.body.task_id)
+      && await ProjectTask.exists({ _id: req.body.task_id, project_id: project._id, tenant_id: req.tenant_id });
+    if (!task) return res.status(400).json({ success: false, message: 'That task was not found on this project.' });
+    taskId = req.body.task_id;
+  }
+
   const { url, public_id, size } = await uploadProjectFile(req.tenant_id, project._id, req.file);
 
   const doc = await ProjectDocument.create({
@@ -1567,6 +1925,7 @@ const uploadDocument = async (req, res) => {
     size: size || req.file.size,
     notes: req.body.notes,
     diary_id: req.body.diary_id || null,
+    task_id: taskId,
     uploaded_by: req.user._id,
   });
 
@@ -1585,7 +1944,7 @@ const removeDocument = async (req, res) => {
 module.exports = {
   list, get, create, update, remove, financials,
   addMilestone, updateMilestone, removeMilestone,
-  addTask, updateTask, removeTask,
+  addTask, getTask, updateTask, removeTask, commentOnTask, editTaskComment, myTasks,
   addVariation, decideVariation, removeVariation,
   listTime, logTime, removeTime,
   billing, createProgressInvoice, releaseRetention, certificate, listTypes,

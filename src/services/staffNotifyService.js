@@ -88,6 +88,12 @@ const EVENTS = {
     label: 'Comment on a todo', hint: 'A comment on your todo, or on one shared with you.', email: false },
   todo_overdue:             { category: 'work', direct: true,
     label: 'Shared todo overdue', hint: 'A todo shared with you passed its due date unfinished.', email: false },
+  project_task_assigned:    { category: 'work', direct: true,
+    label: 'Project task for you', hint: 'Someone gave you a task on a project.', email: false },
+  project_task_comment:     { category: 'work', direct: true,
+    label: 'Comment on a project task', hint: 'Someone mentioned you, or commented on a project task you have, gave or follow.', email: false },
+  project_task_due:         { category: 'work', direct: true,
+    label: 'Project task due', hint: 'A project task you have is due tomorrow, due today or overdue.', email: false },
   // The team
   announcement:             { category: 'team', direct: true,
     label: 'New notice', hint: 'A notice on the board was posted to you.', email: false },
