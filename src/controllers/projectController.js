@@ -740,9 +740,15 @@ const getTask = async (req, res) => {
     ProjectDocument.find({ task_id: doc._id, tenant_id: req.tenant_id, project_id: project._id })
       .populate('uploaded_by', 'name').sort({ createdAt: -1 }).lean(),
   ]);
+  // Hours booked against the task, approved or waiting; turned-down hours don't count.
+  const [booked] = await ProjectTimeLog.aggregate([
+    { $match: { tenant_id: project.tenant_id, project_id: project._id, task_id: doc._id, status: { $ne: 'rejected' } } },
+    { $group: { _id: null, hours: { $sum: '$hours' }, approved: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$status', 'approved'] }, 'approved'] }, '$hours', 0] } } } },
+  ]);
   res.json({
     success: true,
     data: {
+      hours: { booked: projectService.round2(booked?.hours || 0), approved: projectService.round2(booked?.approved || 0) },
       task: doc.toJSON(),
       activity: withIds(activity).map((a) => ({ ...a, mine: String(a.author_id) === String(req.user._id) })),
       files: withIds(files),

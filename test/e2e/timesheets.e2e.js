@@ -141,6 +141,8 @@ async function main() {
   ok('no clock on a project I am not on', r.status === 400);
   const timed = await M.ProjectTimeLog.findOne({ employee_id: emp.dev._id, source: 'timer' }).lean();
   ok('the clock booked a draft entry', timed?.status === 'draft' && timed.hours === 1);
+  r = await api('GET', `/projects/${P}/tasks/${task.id}`, tok.dev);
+  ok('the task shows the hours booked on it', r.data.hours?.booked === 5 && r.data.hours.approved === 0, JSON.stringify(r.data.hours));
 
   // Clocked time is today's; move it into yesterday so the week sums are fixed.
   await M.ProjectTimeLog.updateOne({ _id: timed._id }, { work_date: new Date(`${yest}T00:00:00Z`) });
