@@ -447,6 +447,8 @@ const productSchema = new Schema({
   stock_qty:           { type: Number, default: 0 },
   reserved_qty:        { type: Number, default: 0 },
   low_stock_threshold: { type: Number, default: 10 },
+  // Who it is normally bought from; set when a suggested order is made.
+  preferred_supplier_id: { type: Schema.Types.ObjectId, ref: 'Supplier', default: null },
   unit:                { type: String, default: 'piece' },
   images:              [String],
   // Values for the custom fields the item's category defines. The category

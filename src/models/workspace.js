@@ -254,6 +254,52 @@ importLogSchema.index({ tenant_id: 1 }, { unique: true, partialFilterExpression:
 importLogSchema.index({ tenant_id: 1, createdAt: -1 });
 withJson(importLogSchema);
 
+// ── Petty cash ───────────────────────────────────────────────────────────────
+// A box of cash kept for small spending, topped up from the bank to a set
+// float. Every movement is an entry; `balance` is kept in step with them.
+const pettyCashBoxSchema = new Schema({
+  tenant_id:      { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:      { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  name:           { type: String, required: true, trim: true, maxlength: 120 },
+  custodian_id:   { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  custodian_name: { type: String, default: '' },
+  float:          { type: Number, default: 0 },      // what a top-up brings it back to
+  spend_limit:    { type: Number, default: 0 },      // largest single spend without a manager; 0 = none
+  balance:        { type: Number, default: 0 },
+  low_warned_at:  { type: Date, default: null },
+  last_count:     { at: Date, counted: Number, difference: Number, by_name: String },
+  is_active:      { type: Boolean, default: true },
+  created_by:     { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+pettyCashBoxSchema.index({ tenant_id: 1, is_active: 1, name: 1 });
+withJson(pettyCashBoxSchema);
+
+const pettyCashEntrySchema = new Schema({
+  tenant_id:     { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  box_id:        { type: Schema.Types.ObjectId, ref: 'PettyCashBox', required: true },
+  kind:          { type: String, enum: ['top_up', 'spend', 'count', 'return'], required: true },
+  amount:        { type: Number, required: true },  // how much money moved; for a count, the difference
+  change:        { type: Number, required: true },  // + into the box, − out of it
+  balance_after: { type: Number, required: true },
+  title:         { type: String, default: '' },
+  category:      { type: String, default: '' },
+  paid_to:       { type: String, default: '' },
+  description:   { type: String, default: '' },
+  date:          { type: Date, default: Date.now },
+  receipt:       { file: String, mime_type: String, name: String },
+  counted:       { type: Number, default: null },
+  expense_id:    { type: Schema.Types.ObjectId, ref: 'Expense', default: null },
+  journal_entry_id: { type: Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+  by:            { type: Schema.Types.ObjectId, ref: 'User' },
+  by_name:       { type: String, default: '' },
+  voided:        { type: Boolean, default: false },
+  voided_by_name:{ type: String, default: '' },
+  voided_at:     { type: Date, default: null },
+  void_reason:   { type: String, default: '' },
+}, { timestamps: true });
+pettyCashEntrySchema.index({ tenant_id: 1, box_id: 1, date: -1, createdAt: -1 });
+withJson(pettyCashEntrySchema);
+
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
@@ -264,5 +310,7 @@ module.exports = {
   RecurringInvoice:  mongoose.model('RecurringInvoice', recurringInvoiceSchema),
   ReceivableSettings: mongoose.model('ReceivableSettings', receivableSettingsSchema),
   ImportLog:         mongoose.model('ImportLog', importLogSchema),
+  PettyCashBox:      mongoose.model('PettyCashBox', pettyCashBoxSchema),
+  PettyCashEntry:    mongoose.model('PettyCashEntry', pettyCashEntrySchema),
   withJson,
 };

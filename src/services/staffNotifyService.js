@@ -103,6 +103,10 @@ const EVENTS = {
   // Money
   expense_pending:          { category: 'finance', roles: ['business_owner', 'accountant'],
     label: 'Expense to approve', hint: 'A manager recorded an expense that needs your approval.', email: false },
+  petty_cash_low:           { category: 'finance', roles: ['business_owner', 'accountant'], pages: ['/petty-cash'],
+    label: 'Petty cash running low', hint: 'A petty cash box is down to a quarter of its float.', email: false },
+  petty_cash_short:         { category: 'finance', roles: ['business_owner', 'accountant'], pages: ['/petty-cash'],
+    label: 'Petty cash count short', hint: 'A petty cash count found less money than the records say.', email: true },
   expense_decided:          { category: 'finance', direct: true,
     label: 'Your expense approved or not', hint: 'The owner or accountant decided on an expense you recorded.', email: false },
   invoice_overdue:          { category: 'finance', roles: ['business_owner', 'accountant'], pages: ['/accounting/invoices', '/accounting/ar'],

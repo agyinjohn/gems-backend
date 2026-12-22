@@ -881,6 +881,123 @@ async function main() {
   r = await api('GET', '/imports/history', owner.token);
   ok('the history lists each import with who ran it', r.data.length >= 8 && r.data.some((h) => h.kind === 'products' && h.file_name === 'stock.xlsx' && h.created === 3 && h.by_name === 'Abena' && h.status === 'done'), JSON.stringify(r.data.slice(0, 2)));
   ok('HR sees only staff imports', (await api('GET', '/imports/history', hr.token)).data.every((h) => h.kind === 'employees'));
+
+  // ── Suggested purchase orders ──────────────────────────────────────────────
+  console.log('\n# Suggested orders');
+  const procOfficer = await person(abena, 'Kweku', 'procurement_officer');
+  const ghacem = await M.Supplier.findOne({ tenant_id: T, name: 'Ghacem Ltd' });
+  const otherSupplier = await M.Supplier.create({ tenant_id: T, name: 'Rod Masters' });
+  const daysAgo = (n) => new Date(Date.now() - n * DAY);
+  const mk = (name, qty, threshold, extra = {}) => M.Product.create({ tenant_id: T, name, slug: name.toLowerCase().replace(/\W+/g, '-'), sku: name.toUpperCase().replace(/\W+/g, ''), price: 10, cost_price: 6, stock_qty: qty, low_stock_threshold: threshold, branch_stock: [{ branch_id: abena.branch._id, qty }], createdAt: daysAgo(200), ...extra });
+  const fast = await mk('Fast Seller', 30, 5);       // sells 3 a day: 10 days left, under the 7+ lead? no — not yet
+  const runningOut = await mk('Running Out', 12, 5);  // sells 3 a day: 4 days left
+  const under = await mk('Under Level', 4, 10);       // no sales, under its level
+  const fine = await mk('Plenty', 500, 10);
+  const onOrderP = await mk('Already Ordered', 2, 10);
+  const svc = await mk('Repair Job', 0, 0, { item_type: 'service' });
+  const sell = async (p, qty, at, extra = {}) => M.Order.create({ tenant_id: T, branch_id: abena.branch._id, order_number: `S-${Math.random().toString(36).slice(2)}`, customer_name: 'Walk-in', source: 'pos', status: 'completed', payment_status: 'paid', items: [{ product_id: p._id, product_name: p.name, quantity: qty, unit_price: 10, total: qty * 10, ...extra }], total: qty * 10, createdAt: at });
+  await sell(fast, 270, daysAgo(30));
+  await sell(runningOut, 280, daysAgo(20));
+  await sell(runningOut, 10, daysAgo(10), { refunded_qty: 10 });
+  await M.Order.create({ tenant_id: T, order_number: 'S-CANCEL', customer_name: 'x', status: 'cancelled', items: [{ product_id: fine._id, product_name: 'Plenty', quantity: 10000, unit_price: 1, total: 1 }], createdAt: daysAgo(5) });
+  await M.PurchaseOrder.create({ tenant_id: T, branch_id: abena.branch._id, po_number: 'PO-OLD-1', supplier_id: otherSupplier._id, status: 'completed', items: [{ product_id: runningOut._id, product_name: 'Running Out', quantity_ordered: 50, quantity_received: 50, unit_cost: 5.5, total: 275 }], createdAt: daysAgo(60) });
+  await M.PurchaseOrder.create({ tenant_id: T, branch_id: abena.branch._id, po_number: 'PO-OPEN-1', supplier_id: ghacem._id, status: 'sent', items: [{ product_id: onOrderP._id, product_name: 'Already Ordered', quantity_ordered: 30, quantity_received: 5, unit_cost: 7, total: 210 }] });
+
+  r = await api('GET', '/reorder/suggestions', clerk.token);
+  ok('sales staff do not see suggestions', r.status === 403);
+  r = await api('GET', '/reorder/suggestions', procOfficer.token);
+  ok('the procurement officer sees suggestions', r.success, JSON.stringify(r).slice(0, 300));
+  const sug = new Map((r.data?.items || []).map((i) => [i.name, i]));
+  const ro = sug.get('Running Out');
+  ok('a fast seller about to run out comes first', r.data.items[0].name === 'Running Out' && ro.urgent && ro.days_left === 3 && /3 days/.test(ro.reason), JSON.stringify(r.data.items[0]));
+  ok('refunds are not counted as sold; 280 over 90 days', ro.sold === 280 && Math.abs(ro.per_day - 3.11) < 0.01, JSON.stringify(ro));
+  ok('enough to cover lead time and a month', ro.suggested === Math.ceil(280 / 90 * 37) - 12, `${ro.suggested}`);
+  ok('last bought from Rod Masters at its last price', ro.supplier?.name === 'Rod Masters' && ro.unit_cost === 5.5);
+  ok('a non-seller under its level is brought to twice the level', sug.get('Under Level')?.suggested === 16 && sug.get('Under Level').supplier === null && sug.get('Under Level').unit_cost === 6);
+  ok('what is still to arrive counts as stock', !sug.has('Already Ordered'), JSON.stringify(sug.get('Already Ordered')));
+  ok('plenty in stock, cancelled orders ignored, services left out', !sug.has('Plenty') && !sug.has('Repair Job') && !sug.has('Fast Seller'), [...sug.keys()].join());
+  r = await api('GET', '/reorder/suggestions?lead_days=14&cover_days=30', procOfficer.token);
+  ok('a longer delivery time brings in the 10-day seller', r.data.items.some((i) => i.name === 'Fast Seller'), r.data.items.map((i) => i.name).join());
+
+  r = await api('POST', '/reorder/orders', procOfficer.token, { lines: [{ product_id: String(runningOut._id), quantity: 100, unit_cost: 5.5 }] });
+  ok('every line needs a supplier', r.status === 400 && /supplier/.test(r.message));
+  r = await api('POST', '/reorder/orders', manager.token, { lines: [] });
+  ok('a branch manager can look but not order', r.status === 403);
+  const poCount0 = await M.PurchaseOrder.countDocuments({ tenant_id: T });
+  r = await api('POST', '/reorder/orders', procOfficer.token, { lines: [
+    { product_id: String(runningOut._id), supplier_id: String(otherSupplier._id), quantity: 100, unit_cost: 5.5 },
+    { product_id: String(under._id), supplier_id: String(ghacem._id), quantity: 16, unit_cost: 6 },
+    { product_id: String(fast._id), supplier_id: String(ghacem._id), quantity: 0, unit_cost: 6 },
+  ] });
+  ok('a bad line stops all of them', r.status === 400 && (await M.PurchaseOrder.countDocuments({ tenant_id: T })) === poCount0, JSON.stringify(r));
+  r = await api('POST', '/reorder/orders', procOfficer.token, { lines: [
+    { product_id: String(runningOut._id), supplier_id: String(otherSupplier._id), quantity: 100, unit_cost: 5.5 },
+    { product_id: String(under._id), supplier_id: String(ghacem._id), quantity: 16, unit_cost: 6 },
+    { product_id: String(fast._id), supplier_id: String(ghacem._id), quantity: 50, unit_cost: 6 },
+  ] });
+  ok('one draft order per supplier', r.status === 201 && r.data.length === 2 && r.data.find((o) => o.supplier === 'Ghacem Ltd').lines === 2 && r.data.find((o) => o.supplier === 'Rod Masters').total_cost === 550, JSON.stringify(r));
+  const madePo = await M.PurchaseOrder.findById(r.data[0].id).lean();
+  ok('as drafts, in the officer\'s branch, with distinct numbers', madePo.status === 'draft' && r.data[0].po_number !== r.data[1].po_number);
+  ok('the product remembers its supplier', String((await M.Product.findById(under._id).lean()).preferred_supplier_id) === String(ghacem._id));
+  r = await api('GET', '/reorder/suggestions', procOfficer.token);
+  ok('once ordered, they drop off the list', !r.data.items.some((i) => ['Running Out', 'Under Level'].includes(i.name)), r.data.items.map((i) => i.name).join());
+
+  // ── Petty cash ─────────────────────────────────────────────────────────────
+  console.log('\n# Petty cash');
+  r = await api('POST', '/petty-cash', manager.token, { name: 'x', float: 100 });
+  ok('a branch manager cannot set up petty cash', r.status === 403);
+  r = await api('POST', '/petty-cash', accountant.token, { name: 'Main shop petty cash', float: '1,000', spend_limit: 200, custodian_id: String(clerk.user._id), branch_id: String(abena.branch._id) });
+  const box = r.data;
+  ok('the accountant sets one up with a custodian', r.status === 201 && box.float === 1000 && box.custodian_name === clerk.user.name && box.balance === 0, JSON.stringify(r));
+  ok('a Petty Cash account is added to the books', !!(await M.Account.findOne({ tenant_id: T, code: '1005', type: 'asset' })));
+  r = await api('POST', `/petty-cash/${box.id}/spend`, clerk.token, { title: 'Water', amount: 10 });
+  ok('nothing to spend from an empty box', r.status === 400 && /only GHS 0.00/.test(r.message), JSON.stringify(r));
+  r = await api('POST', `/petty-cash/${box.id}/top-up`, clerk.token, { amount: 1000 });
+  ok('the custodian cannot top up from the bank', r.status === 403);
+  r = await api('POST', `/petty-cash/${box.id}/top-up`, accountant.token, { amount: 1000 });
+  ok('the accountant tops it up', r.status === 201 && r.data.balance === 1000);
+  const balanceOf = async (code) => { const acct = await M.Account.findOne({ tenant_id: T, code }).lean(); const rows = await M.JournalEntry.aggregate([{ $match: { tenant_id: T, status: 'posted' } }, { $unwind: '$lines' }, { $match: { 'lines.account_id': acct._id } }, { $group: { _id: null, d: { $sum: '$lines.debit' }, c: { $sum: '$lines.credit' } } }]); return Math.round(((rows[0]?.d || 0) - (rows[0]?.c || 0)) * 100) / 100; };
+  ok('the books show 1,000 in petty cash', (await balanceOf('1005')) === 1000);
+  r = await api('POST', `/petty-cash/${box.id}/spend`, clerk.token, { title: 'Generator fuel', amount: 250, category: 'utilities' });
+  ok('the custodian is held to the spending limit', r.status === 400 && /limited to GHS 200.00/.test(r.message));
+  r = await api('POST', `/petty-cash/${box.id}/spend`, kumasiClerk.token, { title: 'x', amount: 1 });
+  ok('someone else cannot use the box', r.status === 404);
+  r = await api('POST', `/petty-cash/${box.id}/spend`, clerk.token, { title: 'Generator fuel', amount: 180, category: 'utilities', paid_to: 'Goil Adum', receipt: { file: 'data:image/png;base64,iVBORw0KGgo=', name: 'fuel.png' } });
+  const fuel = r.data?.entry;
+  ok('the custodian spends with a receipt', r.status === 201 && r.data.balance === 820 && fuel.has_receipt && fuel.receipt === undefined, JSON.stringify(r));
+  const fuelExpense = await M.Expense.findById((await M.PettyCashEntry.findById(fuel.id)).expense_id).lean();
+  ok('it is an expense like any other, paid in cash', fuelExpense && fuelExpense.amount === 180 && fuelExpense.category === 'utilities' && fuelExpense.method === 'cash' && /petty cash/.test(fuelExpense.description));
+  ok('paid out of petty cash, not the bank', (await balanceOf('1005')) === 820);
+  const spends = await Promise.all([1, 2, 3, 4, 5].map(() => api('POST', `/petty-cash/${box.id}/spend`, manager.token, { title: 'Cleaning', amount: 200, category: 'office' })));
+  ok('the branch manager spends; the box never goes below zero', spends.filter((x) => x.status === 201).length === 4 && (await M.PettyCashBox.findById(box.id).lean()).balance === 20, spends.map((x) => x.status).join());
+  await sleep(300);
+  ok('the owner and accountant are told it is low', !!(await M.Notification.findOne({ tenant_id: T, user_id: accountant.user._id, title: /Main shop petty cash is down to/ })));
+  r = await api('GET', `/petty-cash/${box.id}/entries/${fuel.id}/receipt`, owner.token);
+  ok('the receipt can be opened', r.success && r.data.name === 'fuel.png');
+  r = await api('POST', `/petty-cash/${box.id}/count`, clerk.token, { counted: 15 });
+  ok('a short count needs an explanation', r.status === 400 && /short/.test(r.message));
+  r = await api('POST', `/petty-cash/${box.id}/count`, clerk.token, { counted: 15, description: 'Gave 5 change, no receipt' });
+  ok('the count sets the box to what was counted', r.status === 201 && r.data.balance === 15 && r.data.entry.change === -5);
+  ok('the shortage is booked as a loss', (await balanceOf('1005')) === 15);
+  await sleep(300);
+  ok('a short count is reported', !!(await M.Notification.findOne({ tenant_id: T, user_id: owner.user._id, title: /counted GHS 5.00 short/ })));
+  r = await api('POST', `/petty-cash/${box.id}/entries/${fuel.id}/void`, clerk.token, { reason: 'x' });
+  ok('only managers undo entries', r.status === 403);
+  r = await api('POST', `/petty-cash/${box.id}/entries/${fuel.id}/void`, accountant.token, { reason: 'Paid by card in the end' });
+  ok('undoing a spend puts the money back and removes the expense', r.success && r.data.balance === 195 && !(await M.Expense.findById(fuelExpense._id)) && (await balanceOf('1005')) === 195, JSON.stringify(r));
+  r = await api('POST', `/petty-cash/${box.id}/entries/${fuel.id}/void`, accountant.token, { reason: 'again' });
+  ok('and only once', r.status === 400);
+  r = await api('PUT', `/petty-cash/${box.id}`, accountant.token, { is_active: false });
+  ok('a box with money in it cannot be closed', r.status === 400);
+  r = await api('POST', `/petty-cash/${box.id}/return`, accountant.token, { amount: 195 });
+  ok('the cash goes back to the bank', r.status === 201 && r.data.balance === 0 && (await balanceOf('1005')) === 0);
+  r = await api('GET', '/petty-cash', clerk.token);
+  ok('the custodian sees their box with the month so far', r.data.boxes.length === 1 && r.data.boxes[0].spends_this_month === 4 && r.data.boxes[0].spent_this_month === 800 && r.data.can_manage === false, JSON.stringify(r.data.boxes[0]));
+  ok('others see none', (await api('GET', '/petty-cash', kumasiClerk.token)).data.boxes.length === 0);
+  r = await api('GET', `/petty-cash/${box.id}/entries`, accountant.token);
+  ok('the history, newest first, with voids marked', r.data.entries.length === 8 && r.data.entries[0].kind === 'return' && r.data.entries.find((e) => e.id === fuel.id).voided === true, r.data.entries.map((e) => e.kind).join());
+  r = await api('PUT', `/petty-cash/${box.id}`, accountant.token, { is_active: false });
+  ok('an empty box can be closed', r.success && r.data.is_active === false);
 }
 
 main()

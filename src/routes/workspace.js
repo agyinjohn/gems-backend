@@ -88,6 +88,38 @@ router.post('/imports/:kind/run', signedIn, limits.importRows, imports.runRows);
 const quotes = require('../controllers/quoteController');
 const { requireFeature } = require('../middleware/featureFlags');
 const selling = [...signedIn, requireFeature('accounting')];
+
+// ── Suggested purchase orders ────────────────────────────────────────────────
+const { requireModule } = require('../middleware/moduleAccess');
+const reorder = require('../services/reorderService');
+const { resolveWriteBranchId } = require('../middleware/branchScope');
+const buying = [...signedIn, requireModule('procurement'), requireFeature('procurement')];
+const ORDERERS = ['business_owner', 'procurement_officer', 'branch_manager', 'warehouse_staff'];
+const ordersFail = (res, err) => res.status(err.status || 500).json({ success: false, message: err.message || 'Request failed.' });
+router.get('/reorder/suggestions', buying, authorize(...ORDERERS), async (req, res) => {
+  res.json({ success: true, data: await reorder.suggestions(req.tenant_id, req.branchFilter?.branch_id || null, req.query) });
+});
+router.post('/reorder/orders', buying, authorize('business_owner', 'procurement_officer'), async (req, res) => {
+  try {
+    const made = await reorder.createOrders(req.tenant_id, req.user._id, await resolveWriteBranchId(req), req.body);
+    audit(req, 'CREATE', 'procurement', `Made ${made.length} draft purchase order${made.length === 1 ? '' : 's'} from suggestions`, { orders: made.map((m) => m.po_number) });
+    res.status(201).json({ success: true, data: made });
+  } catch (err) { ordersFail(res, err); }
+});
+
+// ── Petty cash ───────────────────────────────────────────────────────────────
+const petty = require('../controllers/pettyCashController');
+router.get('/petty-cash', signedIn, petty.list);
+router.post('/petty-cash', signedIn, petty.create);
+router.put('/petty-cash/:id', signedIn, petty.update);
+router.get('/petty-cash/:id/entries', signedIn, petty.entries);
+router.get('/petty-cash/:id/entries/:entryId/receipt', signedIn, petty.receipt);
+router.post('/petty-cash/:id/spend', signedIn, petty.spend);
+router.post('/petty-cash/:id/top-up', signedIn, petty.topUp);
+router.post('/petty-cash/:id/return', signedIn, petty.returnToBank);
+router.post('/petty-cash/:id/count', signedIn, petty.count);
+router.post('/petty-cash/:id/entries/:entryId/void', signedIn, petty.voidEntry);
+
 router.get('/quotes', selling, quotes.listQuotes);
 router.post('/quotes', selling, quotes.createQuote);
 router.get('/quotes/:id', selling, quotes.getQuote);

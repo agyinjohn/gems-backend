@@ -96,18 +96,25 @@ async function createPurchaseOrder(tenantId, userId, branchId, body) {
   const { supplier_id, expected_date, notes, items } = body;
   if (!supplier_id || !items?.length) throw httpError('supplier_id and items required.');
   const { enriched, total_cost } = await enrichPoItems(tenantId, items);
-  return PurchaseOrder.create({
-    tenant_id: tenantId,
-    branch_id: branchId || null,
-    po_number: `PO-${Date.now()}`,
-    supplier_id,
-    total_cost,
-    items: enriched,
-    notes,
-    expected_date: expected_date || null,
-    created_by: userId,
-    status: 'draft',
-  });
+  // Numbered by the clock; two made in the same millisecond take the next one.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await PurchaseOrder.create({
+        tenant_id: tenantId,
+        branch_id: branchId || null,
+        po_number: `PO-${Date.now() + attempt}`,
+        supplier_id,
+        total_cost,
+        items: enriched,
+        notes,
+        expected_date: expected_date || null,
+        created_by: userId,
+        status: 'draft',
+      });
+    } catch (err) {
+      if (err.code !== 11000 || attempt >= 5) throw err;
+    }
+  }
 }
 
 async function updatePurchaseOrder(tenantId, id, body) {

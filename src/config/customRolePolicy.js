@@ -36,7 +36,7 @@ const RULES = [
     pages: ['/inventory', '/assets', '/service-catalog'],
     readPages: ['/pos', '/orders', '/procurement', '/store-settings', '/projects', '/jobs', '/contracts', '/crm', '/service-requests'],
     legacy: ['inventory.view'], action: 'inventory.manage' },
-  { prefixes: ['/purchase-orders', '/suppliers'], pages: ['/procurement'], readPages: ['/inventory', '/accounting/*'], legacy: ['procurement.view'], action: 'procurement.manage' },
+  { prefixes: ['/purchase-orders', '/suppliers', '/reorder'], pages: ['/procurement'], readPages: ['/inventory', '/accounting/*'], legacy: ['procurement.view'], action: 'procurement.manage' },
 
   // ── Customers & work ─────────────────────────────────────────────────────
   { prefixes: ['/customers', '/leads', '/contact-history'], pages: ['/crm'],
@@ -51,8 +51,8 @@ const RULES = [
   { prefixes: ['/ess'], pages: ['/ess'], legacy: ['ess.view'] },
 
   // ── Money ────────────────────────────────────────────────────────────────
-  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds', '/money', '/quotes', '/receivables', '/recurring-invoices'],
-    pages: ['/accounting/*', '/payment-logs', '/refunds', '/approvals', '/quotes', '/receivables'], readPages: ['/orders', '/projects', '/contracts'], legacy: ['accounting.view'], action: 'accounting.manage' },
+  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds', '/money', '/quotes', '/receivables', '/recurring-invoices', '/petty-cash'],
+    pages: ['/accounting/*', '/payment-logs', '/refunds', '/approvals', '/quotes', '/receivables', '/petty-cash'], readPages: ['/orders', '/projects', '/contracts'], legacy: ['accounting.view'], action: 'accounting.manage' },
   { prefixes: ['/payouts', '/payout-methods', '/paystack'], pages: ['/payouts'] },
 
   // ── Settings ─────────────────────────────────────────────────────────────

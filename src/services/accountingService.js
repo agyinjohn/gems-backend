@@ -412,11 +412,11 @@ async function postSalePaymentEntry({ tenantId, amount, reference, date, sourceI
   });
 }
 
-async function postExpenseEntry({ tenantId, amount, accountCode = '5200', reference, date, sourceId, createdBy, taxAmount = 0 }) {
+async function postExpenseEntry({ tenantId, amount, accountCode = '5200', reference, date, sourceId, createdBy, taxAmount = 0, paidFrom = '1001' }) {
   const net = round2(amount - taxAmount);
   const lines = [
     { accountCode, debit: net, credit: 0, description: `Expense ${reference}` },
-    { accountCode: '1001', debit: 0, credit: amount, description: `Cash paid ${reference}` },
+    { accountCode: paidFrom, debit: 0, credit: amount, description: `Cash paid ${reference}` },
   ];
   if (taxAmount > 0) {
     lines.splice(1, 0, { accountCode: '1135', debit: taxAmount, credit: 0, description: `VAT input ${reference}` });

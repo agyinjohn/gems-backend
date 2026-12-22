@@ -428,3 +428,6 @@ exports.withdrawExpense = async (req, res) => {
 };
 
 exports._test = { canRecord, isApprover, parseAmount, parseWhen, cleanReceipt };
+
+// Shared with petty cash, which records expenses the same way.
+exports.helpers = { parseAmount, parseWhen, cleanReceipt, CATEGORIES, str };
