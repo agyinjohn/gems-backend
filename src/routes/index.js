@@ -1031,7 +1031,16 @@ router.delete('/contracts/:id/signatories/:signatoryId',                authenti
 
 // ── PROJECTS ──────────────────────────────────────────────────────────────────
 router.get('/projects/types',              authenticate, requireTenant, requireFeature('projects'), projects.listTypes);
+// Across projects: who is loaded when, every project's health, and templates.
+const portfolioCtl = require('../controllers/portfolioController');
+router.get('/projects/workload',           authenticate, requireTenant, requireFeature('projects'), portfolioCtl.workloadView);
+router.get('/projects/portfolio',          authenticate, requireTenant, requireFeature('projects'), portfolioCtl.portfolio);
+router.get('/project-templates',           authenticate, requireTenant, requireFeature('projects'), projectManagers, portfolioCtl.listTemplates);
+router.post('/project-templates',          authenticate, requireTenant, requireFeature('projects'), projectManagers, portfolioCtl.saveTemplate);
+router.delete('/project-templates/:templateId', authenticate, requireTenant, requireFeature('projects'), projectManagers, portfolioCtl.removeTemplate);
 router.get('/projects',                    authenticate, requireTenant, requireFeature('projects'), projects.list);
+// The caller's own project work, across projects (My Tasks).
+router.get('/project-tasks/mine',           authenticate, requireTenant, requireFeature('projects'), projects.myTasks);
 router.post('/projects',                   authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.create);
 router.get('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projects.get);
 router.put('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.update);
@@ -1043,6 +1052,11 @@ router.put('/projects/:id/milestones/:milestoneId',  authenticate, requireTenant
 router.delete('/projects/:id/milestones/:milestoneId', authenticate, requireTenant, requireFeature('projects'), projects.leadOrManager, projects.removeMilestone);
 
 router.post('/projects/:id/tasks',           authenticate, requireTenant, requireFeature('projects'), projects.addTask);
+router.get('/projects/:id/tasks/:taskId',    authenticate, requireTenant, requireFeature('projects'), projects.getTask);
+router.post('/projects/:id/tasks/:taskId/push-back-waiting', authenticate, requireTenant, requireFeature('projects'), projects.pushBackWaiting);
+router.post('/projects/:id/tasks/:taskId/comments',              authenticate, requireTenant, requireFeature('projects'), projects.commentOnTask);
+router.put('/projects/:id/tasks/:taskId/comments/:commentId',    authenticate, requireTenant, requireFeature('projects'), projects.editTaskComment);
+router.delete('/projects/:id/tasks/:taskId/comments/:commentId', authenticate, requireTenant, requireFeature('projects'), projects.editTaskComment);
 router.put('/projects/:id/tasks/:taskId',    authenticate, requireTenant, requireFeature('projects'), projects.updateTask);
 router.delete('/projects/:id/tasks/:taskId', authenticate, requireTenant, requireFeature('projects'), projects.leadOrManager, projects.removeTask);
 
@@ -1072,6 +1086,33 @@ router.delete('/projects/:id/eot/:claimId',  authenticate, requireTenant, requir
 
 router.get('/projects/:id/billing',          authenticate, requireTenant, requireFeature('projects'), projects.billing);
 router.post('/projects/:id/invoices',        authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.createProgressInvoice);
+const delivery = require('../controllers/deliveryController');
+const pj = [authenticate, requireTenant, requireFeature('projects')];
+const clientWorkOffice = require('../controllers/clientWorkController');
+router.post('/projects/:id/milestones/:milestoneId/signoff', ...pj, clientWorkOffice.requestSignoff);
+router.delete('/projects/:id/milestones/:milestoneId/signoff', ...pj, clientWorkOffice.withdrawSignoff);
+router.get('/projects/:id/client-requests', ...pj, clientWorkOffice.listRequests);
+router.post('/projects/:id/client-requests/:requestId/accept', ...pj, clientWorkOffice.acceptRequest);
+router.post('/projects/:id/client-requests/:requestId/reply', ...pj, clientWorkOffice.replyRequest);
+router.get('/projects/:id/risks', ...pj, portfolioCtl.listRisks);
+router.post('/projects/:id/risks', ...pj, portfolioCtl.createRisk);
+router.put('/projects/:id/risks/:riskId', ...pj, portfolioCtl.updateRisk);
+router.delete('/projects/:id/risks/:riskId', ...pj, portfolioCtl.removeRisk);
+router.get('/projects/:id/delivery', ...pj, delivery.overview);
+router.post('/projects/:id/sprints', ...pj, delivery.createSprint);
+router.put('/projects/:id/sprints/:sprintId', ...pj, delivery.updateSprint);
+router.delete('/projects/:id/sprints/:sprintId', ...pj, delivery.removeSprint);
+router.get('/projects/:id/sprints/:sprintId/burndown', ...pj, delivery.burndown);
+router.post('/projects/:id/sprints/:sprintId/start', ...pj, delivery.startSprint);
+router.post('/projects/:id/sprints/:sprintId/complete', ...pj, delivery.completeSprint);
+router.post('/projects/:id/releases', ...pj, delivery.createRelease);
+router.put('/projects/:id/releases/:releaseId', ...pj, delivery.updateRelease);
+router.delete('/projects/:id/releases/:releaseId', ...pj, delivery.removeRelease);
+router.post('/projects/:id/releases/:releaseId/ship', ...pj, delivery.shipRelease);
+router.post('/projects/:id/invoices/hours',  authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.invoiceHours);
+router.put('/projects/:id/retainer',         authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.setRetainer);
+router.delete('/projects/:id/retainer',      authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.stopRetainer);
+router.post('/projects/:id/retainer/overage', authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.billRetainerOverage);
 router.post('/projects/:id/retention-release', authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.releaseRetention);
 router.get('/projects/:id/invoices/:invoiceId/certificate', authenticate, requireTenant, requireFeature('projects'), projects.certificate);
 
@@ -1184,6 +1225,10 @@ router.post('/track/:token/confirm-payment', serviceRequests.confirmPayment);
 
 router.get('/track/:token/documents',       clientPortal.listDocuments);
 router.post('/track/:token/documents',      hrDocUpload.single('file'), clientPortal.uploadDocument);
+const clientWork = require('../controllers/clientWorkController');
+router.post('/track/:token/stages/:stageId/signoff', limits.publicSubmit, clientWork.clientSignoff);
+router.get('/track/:token/requests',        clientWork.clientListRequests);
+router.post('/track/:token/requests',       limits.publicSubmit, clientWork.clientCreateRequest);
 router.get('/track/:token/messages',        clientPortal.listMessages);
 router.post('/track/:token/messages',       clientPortal.postMessage);
 router.post('/storefront/:tenantSlug/customers/register', limits.register, storeCustomer.register);

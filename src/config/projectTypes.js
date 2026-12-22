@@ -37,6 +37,7 @@ const TYPES = {
       time_claims: true,
       retention: true,
       certificate: true,
+      sprints: false,
     },
     terms: {
       stage: 'Stage',
@@ -63,6 +64,7 @@ const TYPES = {
       time_claims: false,
       retention: false,
       certificate: false,
+      sprints: false,
     },
     terms: {
       stage: 'Production stage',
@@ -89,6 +91,8 @@ const TYPES = {
       // Acceptance holdback — the same mechanism under a different name.
       retention: true,
       certificate: false,
+      // Sprints, a backlog, story points and releases.
+      sprints: true,
     },
     terms: {
       stage: 'Phase',
@@ -114,6 +118,7 @@ const TYPES = {
       time_claims: false,
       retention: true,
       certificate: false,
+      sprints: false,
     },
     terms: {
       stage: 'Milestone',

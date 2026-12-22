@@ -1,0 +1,84 @@
+name: Deploy to cPanel
+
+# Runs after the Tests workflow passes on main, or by hand from the
+# Actions tab. Does nothing until the CPANEL_HOST variable is set, so the
+# repo is safe to push to before the server details are in. See DEPLOYING.md.
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer one waits rather than cutting an upload short.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: >-
+      vars.CPANEL_HOST != '' && (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      )
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit Tests passed, not whatever main is by now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      # What the server runs; tests, scripts and dev tools stay behind.
+      - name: Bundle
+        run: |
+          mkdir -p bundle
+          cp -r src package.json package-lock.json bundle/
+          find bundle -name .DS_Store -delete
+
+      # Kept for two weeks: the same files can be uploaded by hand if needed.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gems-backend-${{ github.event.workflow_run.head_sha || github.sha }}
+          path: bundle
+          include-hidden-files: true
+          retention-days: 14
+
+      - name: SSH login
+        env:
+          KEY: ${{ secrets.CPANEL_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.CPANEL_SSH_KNOWN_HOSTS }}
+          HOST: ${{ vars.CPANEL_HOST }}
+          PORT: ${{ vars.CPANEL_SSH_PORT || '22' }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::The CPANEL_SSH_KEY secret is not set."; exit 1; }
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          if [ -n "$KNOWN_HOSTS" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            echo "::warning::CPANEL_SSH_KNOWN_HOSTS is not set, so the server's identity is taken on trust. Set it (see DEPLOYING.md)."
+            ssh-keyscan -p "$PORT" "$HOST" > ~/.ssh/known_hosts 2>/dev/null
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Upload, install, restart
+        env:
+          CPANEL_HOST: ${{ vars.CPANEL_HOST }}
+          CPANEL_USER: ${{ vars.CPANEL_USER }}
+          CPANEL_SSH_PORT: ${{ vars.CPANEL_SSH_PORT || '22' }}
+          CPANEL_APP_PATH: ${{ vars.CPANEL_APP_PATH }}
+          CPANEL_NODE_VENV: ${{ vars.CPANEL_NODE_VENV }}
+          CPANEL_HEALTH_URL: ${{ vars.CPANEL_HEALTH_URL }}
+        run: |
+          export SSH_KEY_FILE="$HOME/.ssh/deploy_key"
+          scripts/cpanel/deploy.sh bundle src package.json package-lock.json
+
+      - name: Forget the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

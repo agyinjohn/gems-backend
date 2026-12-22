@@ -45,7 +45,9 @@ function milestoneProgress(milestone, tasks) {
   const done = tasks.reduce((sum, t) => {
     const w = t.weight ?? 1;
     if (t.status === 'done') return sum + w;
-    if (t.status === 'in_progress') return sum + w * 0.5;
+    // Handed over for checking counts as half done, like work under way: it
+    // isn't finished until someone accepts it.
+    if (t.status === 'in_progress' || t.status === 'review') return sum + w * 0.5;
     return sum;
   }, 0);
   return round2((done / totalWeight) * 100);
@@ -126,7 +128,8 @@ async function getFinancials(projectId, tenantId) {
       { $group: { _id: null, total: { $sum: '$total_cost' } } },
     ]),
     ProjectTimeLog.aggregate([
-      { $match: match },
+      // Hours waiting for approval (or turned down) aren't a cost yet.
+      { $match: { ...match, status: { $nin: ['draft', 'submitted', 'rejected'] } } },
       { $group: { _id: null, total: { $sum: '$cost' }, hours: { $sum: '$hours' } } },
     ]),
     Invoice.aggregate([

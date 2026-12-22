@@ -1887,6 +1887,26 @@ const projectSchema = new Schema({
   // Cached from the milestone weights so lists don't have to aggregate.
   // projectService.recalculate is the only thing that writes it.
   progress_pct:   { type: Number, default: 0 },
+  // How the client pays: by stage (milestone invoices), by the hour (approved
+  // billable time), or a fixed monthly retainer with hours included.
+  billing_mode:   { type: String, enum: ['stages', 'hourly', 'retainer'], default: 'stages' },
+  // What an hour is billed at; a person's own rate on this project wins.
+  default_bill_rate: { type: Number, default: 0, min: 0 },
+  bill_rates: [{
+    _id: false,
+    employee_id: { type: Schema.Types.ObjectId, ref: 'Employee' },
+    rate:        { type: Number, min: 0 },
+  }],
+  retainer: {
+    amount:         { type: Number, default: 0 },
+    included_hours: { type: Number, default: 0 },
+    // An hour over what's included is billed at this.
+    overage_rate:   { type: Number, default: 0 },
+    // The recurring invoice that bills the retainer each month.
+    recurring_id:   { type: Schema.Types.ObjectId, ref: 'RecurringInvoice' },
+    // Months ('YYYY-MM') whose hours over the retainer have been billed.
+    overage_billed: { type: [String], default: [] },
+  },
   created_by:     { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 projectSchema.index({ tenant_id: 1, branch_id: 1, status: 1 });
@@ -1913,6 +1933,20 @@ const projectMilestoneSchema = new Schema({
   billable_amount: { type: Number, default: 0 },
   // Set once the stage has been billed, so it can't be certified twice.
   billed_invoice_id: { type: Schema.Types.ObjectId, ref: 'Invoice' },
+  // The client's sign-off, asked for by the office and given on their link.
+  signoff: {
+    status:       { type: String, enum: ['requested', 'approved', 'changes'] },
+    requested_at: Date,
+    requested_by: { type: Schema.Types.ObjectId, ref: 'User' },
+    requested_by_name: String,
+    note:         { type: String, maxlength: 2000 },   // what the office asks them to look at
+    decided_at:   Date,
+    client_name:  { type: String, maxlength: 120 },     // who signed, as they typed it
+    client_note:  { type: String, maxlength: 2000 },
+    history: [{
+      _id: false, status: String, at: Date, by: String, note: String,
+    }],
+  },
 }, { timestamps: true });
 projectMilestoneSchema.index({ tenant_id: 1, project_id: 1, sequence: 1 });
 
@@ -1924,12 +1958,177 @@ const projectTaskSchema = new Schema({
   description:  String,
   weight:       { type: Number, default: 1, min: 0 },
   assignee_id:  { type: Schema.Types.ObjectId, ref: 'Employee' },
+  start_date:   Date,
   due_date:     Date,
   completed_at: Date,
-  status:       { type: String, enum: ['todo', 'in_progress', 'done', 'blocked'], default: 'todo' },
+  // 'review' is work handed over and waiting for someone to check it — done
+  // from the doer's side, not yet accepted.
+  status:       { type: String, enum: ['todo', 'in_progress', 'review', 'done', 'blocked'], default: 'todo' },
+  priority:     { type: String, enum: ['low', 'normal', 'high', 'urgent'], default: 'normal' },
+  // The doer's guess at the effort, so hours booked can be read against it.
+  estimate_hours: { type: Number, min: 0 },
+  labels:       { type: [String], default: [] },
+  // Small steps that don't deserve a task of their own.
+  checklist: [{
+    text:    { type: String, required: true, maxlength: 300 },
+    done:    { type: Boolean, default: false },
+    done_at: Date,
+  }],
+  // Order within its column on the board; lower comes first.
+  position:     { type: Number, default: 0 },
+  // Tasks on the same project that must finish before this one can start.
+  depends_on:   [{ type: Schema.Types.ObjectId, ref: 'ProjectTask' }],
+  // Software delivery: what kind of work it is, its size in points, the
+  // sprint it is planned into (none = the backlog) and the release it ships in.
+  type:         { type: String, enum: ['task', 'feature', 'bug', 'chore'], default: 'task' },
+  story_points: { type: Number, min: 0, max: 100, default: null },
+  sprint_id:    { type: Schema.Types.ObjectId, ref: 'ProjectSprint', default: null },
+  release_id:   { type: Schema.Types.ObjectId, ref: 'ProjectRelease', default: null },
   created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
+  // "<stage>:<due date>" of the last due reminder, so each is sent once and
+  // moving the date re-arms it.
+  due_alert:    { type: String, select: false },
 }, { timestamps: true });
 projectTaskSchema.index({ tenant_id: 1, project_id: 1, milestone_id: 1 });
+// A person's work across every project, and the daily due reminder.
+projectTaskSchema.index({ tenant_id: 1, assignee_id: 1, status: 1 });
+projectTaskSchema.index({ status: 1, due_date: 1 });
+projectTaskSchema.index({ tenant_id: 1, project_id: 1, sprint_id: 1 });
+
+// A fixed stretch of work on a software project. One runs at a time; when it
+// ends, unfinished work moves on and what was done becomes its velocity.
+const projectSprintSchema = new Schema({
+  tenant_id:  { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id: { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  name:       { type: String, required: true, maxlength: 80 },
+  goal:       { type: String, maxlength: 500, default: '' },
+  start_date: { type: Date, required: true },
+  end_date:   { type: Date, required: true },
+  status:     { type: String, enum: ['planned', 'active', 'completed'], default: 'planned' },
+  started_at: Date,
+  completed_at: Date,
+  // Snapshot when it starts: what the team took on.
+  committed_points: { type: Number, default: 0 },
+  committed_count:  { type: Number, default: 0 },
+  // Snapshot when it ends: what got done, and what moved on.
+  completed_points: { type: Number, default: 0 },
+  completed_count:  { type: Number, default: 0 },
+  carried_count:    { type: Number, default: 0 },
+  // Points left at the end of each day, kept when it ends because the
+  // unfinished work then leaves the sprint.
+  burndown: [{ _id: false, day: String, remaining: Number }],
+  created_by: { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+projectSprintSchema.index({ tenant_id: 1, project_id: 1, start_date: 1 });
+
+// A version that ships to the client, with notes written from what went in.
+const projectReleaseSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  name:        { type: String, required: true, maxlength: 60 },
+  description: { type: String, maxlength: 1000, default: '' },
+  target_date: Date,
+  status:      { type: String, enum: ['planned', 'released'], default: 'planned' },
+  released_at: Date,
+  released_by: { type: Schema.Types.ObjectId, ref: 'User' },
+  notes:       { type: String, maxlength: 20000, default: '' },
+  created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+projectReleaseSchema.index({ tenant_id: 1, project_id: 1, name: 1 }, { unique: true });
+
+// What a client asked for on their project link: a bug, a change, or a
+// question. The office turns one into a task, or declines it with a reason.
+const projectClientRequestSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  number:      { type: Number, required: true },
+  kind:        { type: String, enum: ['bug', 'change', 'question'], default: 'change' },
+  title:       { type: String, required: true, maxlength: 200 },
+  details:     { type: String, maxlength: 4000, default: '' },
+  urgent:      { type: Boolean, default: false },
+  client_name: { type: String, maxlength: 120, default: '' },
+  status:      { type: String, enum: ['new', 'accepted', 'declined', 'answered'], default: 'new' },
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask', default: null },
+  reply:       { type: String, maxlength: 2000, default: '' },   // shown to the client
+  decided_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+  decided_by_name: String,
+  decided_at:  Date,
+}, { timestamps: true });
+projectClientRequestSchema.index({ project_id: 1, number: 1 }, { unique: true });
+projectClientRequestSchema.index({ tenant_id: 1, project_id: 1, status: 1 });
+
+// Risks (what might go wrong) and issues (what has gone wrong) on a project,
+// each with someone who owns it and what is being done about it.
+const projectRiskSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  number:      { type: Number, required: true },          // R-1, I-2… per project
+  kind:        { type: String, enum: ['risk', 'issue'], default: 'risk' },
+  title:       { type: String, required: true, maxlength: 200 },
+  description: { type: String, maxlength: 4000, default: '' },
+  // 1 (low) to 5 (high). An issue has already happened, so only impact.
+  likelihood:  { type: Number, min: 1, max: 5, default: 3 },
+  impact:      { type: Number, min: 1, max: 5, default: 3 },
+  // Likelihood x impact for a risk; impact x 5 for an issue. 1 to 25.
+  score:       { type: Number, default: 9 },
+  status:      { type: String, enum: ['open', 'mitigating', 'closed'], default: 'open' },
+  owner_id:    { type: Schema.Types.ObjectId, ref: 'Employee', default: null },
+  response:    { type: String, maxlength: 2000, default: '' },
+  due_date:    { type: Date, default: null },
+  closed_at:   Date,
+  closed_note: { type: String, maxlength: 1000, default: '' },
+  created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+projectRiskSchema.index({ tenant_id: 1, project_id: 1, status: 1, score: -1 });
+projectRiskSchema.index({ project_id: 1, number: 1 }, { unique: true });
+
+// A project's shape, kept to start new ones from: its stages and tasks, with
+// dates stored as days from the start so they land right on any start date.
+const projectTemplateSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  name:         { type: String, required: true, maxlength: 120 },
+  description:  { type: String, maxlength: 1000, default: '' },
+  project_type: { type: String, default: 'general' },
+  length_days:  { type: Number, default: null },
+  report_frequency: { type: String, default: 'weekly' },
+  milestones: [{
+    _id: false, name: String, description: String, weight: Number, billable_amount: Number,
+    start_offset: Number, end_offset: Number,
+  }],
+  tasks: [{
+    _id: false, name: String, description: String, milestone_index: Number,
+    type: { type: String }, priority: String, weight: Number, estimate_hours: Number, story_points: Number,
+    labels: [String], checklist: [String], start_offset: Number, due_offset: Number,
+    depends_on: [Number],
+  }],
+  source_project_id: { type: Schema.Types.ObjectId, ref: 'Project' },
+  used_count:   { type: Number, default: 0 },
+  created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name: { type: String, default: '' },
+}, { timestamps: true });
+projectTemplateSchema.index({ tenant_id: 1, name: 1 }, { unique: true });
+
+// What happened on a task: comments, and changes to what matters (who has it,
+// its status, when it is due), so "who moved this and when" has an answer.
+const projectTaskActivitySchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask', required: true },
+  kind:        { type: String, enum: ['comment', 'change'], required: true },
+  body:        { type: String, maxlength: 4000 },
+  // Employees named with @ in a comment; each is told.
+  mentions:    [{ type: Schema.Types.ObjectId, ref: 'Employee' }],
+  changes: [{
+    _id: false,
+    field: String,
+    from:  String,
+    to:    String,
+  }],
+  author_id:   { type: Schema.Types.ObjectId, ref: 'User' },
+  author_name: String,
+  edited_at:   Date,
+}, { timestamps: true });
+projectTaskActivitySchema.index({ tenant_id: 1, task_id: 1, createdAt: 1 });
 
 // A change to the agreed scope. Without these the contract value is fiction
 // within a month, and every budget comparison built on it is wrong.
@@ -1965,8 +2164,22 @@ const projectTimeLogSchema = new Schema({
   //                so replaceable as a block when that day is re-allocated.
   // 'manual'     — booked directly against a project by someone who knew what
   //                was worked on, and never overwritten by an allocation.
-  source:        { type: String, enum: ['manual', 'attendance'], default: 'manual' },
+  source:        { type: String, enum: ['manual', 'attendance', 'timesheet', 'timer'], default: 'manual' },
   attendance_id: { type: Schema.Types.ObjectId, ref: 'Attendance' },
+  // Hours a person books for themselves go through their lead before they
+  // count: draft -> submitted -> approved (or rejected, with a reason, and
+  // back to draft to fix). Hours booked by a manager, or split out of
+  // attendance, are approved as they are made.
+  status:        { type: String, enum: ['draft', 'submitted', 'approved', 'rejected'], default: 'approved' },
+  submitted_at:  Date,
+  decided_by:    { type: Schema.Types.ObjectId, ref: 'User' },
+  decided_at:    Date,
+  rejected_reason: { type: String, maxlength: 500 },
+  // Whether the client pays for this hour.
+  billable:      { type: Boolean, default: true },
+  // The invoice it was billed on. An hour on a voided invoice is billable again.
+  invoice_id:    { type: Schema.Types.ObjectId, ref: 'Invoice' },
+  bill_rate:     Number,
   notes:       String,
   created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
@@ -1975,6 +2188,21 @@ projectTimeLogSchema.index({ tenant_id: 1, project_id: 1, work_date: -1 });
 // behind both the allocation board and the guard against booking more hours
 // than were actually worked.
 projectTimeLogSchema.index({ tenant_id: 1, employee_id: 1, work_date: 1 });
+// Waiting for approval, and hours ready to bill.
+projectTimeLogSchema.index({ tenant_id: 1, status: 1, project_id: 1 });
+
+// A running clock: one per person. Stopping it books the time as a draft
+// timesheet entry, so a forgotten clock is caught at submission, not paid.
+const projectTimerSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employee_id: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask' },
+  started_at:  { type: Date, required: true },
+  billable:    { type: Boolean, default: true },
+  notes:       { type: String, maxlength: 500 },
+}, { timestamps: true });
+projectTimerSchema.index({ tenant_id: 1, employee_id: 1 }, { unique: true });
 
 // A day on site. Beyond being a record of what happened, this is the evidence
 // base for an extension-of-time claim — which is why weather and delays are
@@ -2025,6 +2253,8 @@ const projectDocumentSchema = new Schema({
   notes:       String,
   // Site photographs belong to the day they were taken.
   diary_id:    { type: Schema.Types.ObjectId, ref: 'ProjectDiary' },
+  // Attached to one task rather than filed with the project at large.
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask' },
   uploaded_by: { type: Schema.Types.ObjectId, ref: 'User' },
   // Everything here is internal until somebody says otherwise. A project's
   // documents include subcontractor quotes and marked-up drawings the client
@@ -2037,6 +2267,7 @@ const projectDocumentSchema = new Schema({
   client_name:  String,
 }, { timestamps: true });
 projectDocumentSchema.index({ tenant_id: 1, project_id: 1, category: 1 });
+projectDocumentSchema.index({ tenant_id: 1, task_id: 1 }, { partialFilterExpression: { task_id: { $exists: true } } });
 
 // A conversation about the job, kept with the job.
 //
@@ -2495,7 +2726,7 @@ const allSchemas = [
   payoutMethodSchema, payoutSchema,
   smsPurchaseSchema, smsTemplateSchema, smsMessageSchema,
   emailTemplateSchema, emailMessageSchema,
-  projectSchema, projectMilestoneSchema, projectTaskSchema, projectVariationSchema, projectTimeLogSchema,
+  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectSprintSchema, projectReleaseSchema, projectRiskSchema, projectTemplateSchema, projectClientRequestSchema, projectVariationSchema, projectTimeLogSchema,
   projectDiarySchema, projectDocumentSchema, projectBaselineSchema, projectEotClaimSchema,
   projectMessageSchema, projectReportSchema, workTaskSchema,
   contractSchema, contractDocumentSchema, contractNoteSchema,
@@ -2579,6 +2810,13 @@ module.exports = {
   Project:               mongoose.model('Project', projectSchema),
   ProjectMilestone:      mongoose.model('ProjectMilestone', projectMilestoneSchema),
   ProjectTask:           mongoose.model('ProjectTask', projectTaskSchema),
+  ProjectTaskActivity:   mongoose.model('ProjectTaskActivity', projectTaskActivitySchema),
+  ProjectTimer:          mongoose.model('ProjectTimer', projectTimerSchema),
+  ProjectSprint:         mongoose.model('ProjectSprint', projectSprintSchema),
+  ProjectRelease:        mongoose.model('ProjectRelease', projectReleaseSchema),
+  ProjectRisk:           mongoose.model('ProjectRisk', projectRiskSchema),
+  ProjectClientRequest:  mongoose.model('ProjectClientRequest', projectClientRequestSchema),
+  ProjectTemplate:       mongoose.model('ProjectTemplate', projectTemplateSchema),
   ProjectVariation:      mongoose.model('ProjectVariation', projectVariationSchema),
   ProjectTimeLog:        mongoose.model('ProjectTimeLog', projectTimeLogSchema),
   ProjectDiary:          mongoose.model('ProjectDiary', projectDiarySchema),

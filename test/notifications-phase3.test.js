@@ -65,7 +65,7 @@ function coll(name) {
     },
   };
 }
-const models = Object.fromEntries(['User', 'Employee', 'Notification', 'Role', 'Tenant', 'Branch', 'Order', 'PurchaseOrder', 'LeaveRequest', 'Product', 'Invoice', 'Contract', 'PosShift', 'Todo', 'CompanyDocument']
+const models = Object.fromEntries(['User', 'Employee', 'Notification', 'Role', 'Tenant', 'Branch', 'Order', 'PurchaseOrder', 'LeaveRequest', 'Product', 'Invoice', 'Contract', 'PosShift', 'Todo', 'CompanyDocument', 'ProjectTask', 'Project']
   .map(n => [n, coll(n.toLowerCase())]));
 require.cache[path.join(SRC, 'models/index.js')] = { loaded: true, exports: models };
 require.cache[path.join(SRC, 'sockets/io.js')] = { loaded: true, exports: { getIO: () => null, setIO() {}, userRoom: (id) => `user_${id}` } };

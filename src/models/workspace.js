@@ -190,6 +190,8 @@ const recurringInvoiceSchema = new Schema({
   tenant_id:      { type: Schema.Types.ObjectId, ref: 'Tenant', required: true, index: true },
   branch_id:      { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
   name:           { type: String, default: '' },            // e.g. "Monthly retainer"
+  // Set when the profile bills a project's retainer, so its invoices land on the project.
+  project_id:     { type: Schema.Types.ObjectId, ref: 'Project', default: null },
   customer_id:    { type: Schema.Types.ObjectId, ref: 'Customer', default: null },
   customer_name:  { type: String, required: true },
   customer_email: { type: String, default: '' },

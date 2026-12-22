@@ -193,4 +193,17 @@ router.delete('/rota/shifts/:id', rotaTeam, people.deleteShift);
 router.post('/rota/copy', rotaTeam, people.copyWeek);
 router.post('/rota/publish', rotaTeam, people.publishWeek);
 
+// ── Timesheets: hours booked on projects, and their approval ────────────────
+const timesheets = require('../controllers/timesheetController');
+const timeTrack = [...signedIn, requireFeature('projects')];
+router.get('/timesheets/mine', timeTrack, timesheets.myWeek);
+router.post('/timesheets/entries', timeTrack, timesheets.addEntry);
+router.put('/timesheets/entries/:entryId', timeTrack, timesheets.updateEntry);
+router.delete('/timesheets/entries/:entryId', timeTrack, timesheets.removeEntry);
+router.post('/timesheets/submit', timeTrack, timesheets.submitWeek);
+router.post('/timesheets/timer/start', timeTrack, timesheets.startTimer);
+router.post('/timesheets/timer/stop', timeTrack, timesheets.stopTimer);
+router.get('/timesheets/approvals', timeTrack, timesheets.listApprovals);
+router.post('/timesheets/approvals', timeTrack, timesheets.decide);
+
 module.exports = router;

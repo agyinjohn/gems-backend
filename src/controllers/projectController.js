@@ -1,10 +1,13 @@
 const {
   Project, ProjectMilestone, ProjectTask, ProjectVariation, ProjectTimeLog,
-  ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
-  Customer, Employee, Expense, PurchaseOrder, Invoice,
+  ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectRisk, ProjectTemplate, ProjectClientRequest, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
+  Customer, Employee, Expense, PurchaseOrder, Invoice, RecurringInvoice,
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const projectService = require('../services/projectService');
+const deps = require('../services/taskDependencies');
+const hoursService = require('../services/projectHoursService');
+const receivables = require('../services/receivablesService');
 const forecastService = require('../services/projectForecastService');
 const eotService = require('../services/projectEotService');
 const notify = require('../services/notificationService');
@@ -217,19 +220,40 @@ const get = async (req, res) => {
 
   const [milestones, tasks, variations, financials] = await Promise.all([
     ProjectMilestone.find({ project_id: project._id, tenant_id: req.tenant_id }).sort({ sequence: 1, createdAt: 1 }).lean(),
-    ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id }).populate('assignee_id', 'name').sort({ createdAt: 1 }).lean(),
+    ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id }).populate('assignee_id', 'name').sort({ position: 1, createdAt: 1 }).lean(),
     ProjectVariation.find({ project_id: project._id, tenant_id: req.tenant_id }).sort({ createdAt: -1 }).lean(),
     projectService.getFinancials(project._id, req.tenant_id),
   ]);
+
+  // How much is going on under each task, for the cards.
+  const taskIds = tasks.map((t) => t._id);
+  const [commentCounts, fileCounts] = taskIds.length ? await Promise.all([
+    ProjectTaskActivity.aggregate([
+      { $match: { tenant_id: project.tenant_id, task_id: { $in: taskIds }, kind: 'comment' } },
+      { $group: { _id: '$task_id', n: { $sum: 1 } } },
+    ]),
+    ProjectDocument.aggregate([
+      { $match: { tenant_id: project.tenant_id, project_id: project._id, task_id: { $in: taskIds } } },
+      { $group: { _id: '$task_id', n: { $sum: 1 } } },
+    ]),
+  ]) : [[], []];
+  const countOf = (rows) => Object.fromEntries(rows.map((r) => [String(r._id), r.n]));
+  const comments = countOf(commentCounts);
+  const files = countOf(fileCounts);
+  for (const t of tasks) {
+    t.comment_count = comments[String(t._id)] || 0;
+    t.file_count = files[String(t._id)] || 0;
+  }
 
   res.json({
     success: true,
     data: {
       project: { ...project.toJSON(), advanced_tools: advancedOn(project) },
-      viewer: { is_staff: isProjectStaff(req), is_lead: isLead },
+      viewer: { is_staff: isProjectStaff(req), is_lead: isLead, employee_id: (await callerEmployeeId(req)) ? String(await callerEmployeeId(req)) : null },
       report_status: reportStatus(project, latest),
       milestones: withIds(milestones),
       tasks: withIds(tasks),
+      dependency_issues: deps.findIssues(tasks),
       variations: withIds(variations),
       financials,
     },
@@ -241,9 +265,15 @@ const create = async (req, res) => {
     name, description, customer_id, contract_value, currency, budget_lines,
     retention_pct, payment_terms_days, defects_liability_days,
     start_date, planned_end_date, manager_id, team, site_address, status, project_type,
-    report_frequency, advanced_tools,
+    report_frequency, advanced_tools, template_id,
   } = req.body;
   if (!name) return res.status(400).json({ success: false, message: 'A project name is required.' });
+  let template = null;
+  if (template_id) {
+    template = /^[a-f0-9]{24}$/i.test(String(template_id))
+      && await ProjectTemplate.findOne({ _id: template_id, tenant_id: req.tenant_id }).select('project_type report_frequency').lean();
+    if (!template) return res.status(404).json({ success: false, message: 'Template not found.' });
+  }
 
   let customerName = '';
   if (customer_id) {
@@ -256,7 +286,8 @@ const create = async (req, res) => {
     tenant_id: req.tenant_id,
     branch_id: await resolveWriteBranchId(req),
     code: await projectService.nextCode(req.tenant_id),
-    project_type: types.TYPE_KEYS.includes(project_type) ? project_type : types.DEFAULT_TYPE,
+    project_type: types.TYPE_KEYS.includes(project_type) ? project_type
+      : template && types.TYPE_KEYS.includes(template.project_type) ? template.project_type : types.DEFAULT_TYPE,
     name,
     description,
     customer_id: customer_id || null,
@@ -271,14 +302,20 @@ const create = async (req, res) => {
     planned_end_date: planned_end_date || null,
     manager_id: manager_id || null,
     team: Array.isArray(team) ? team : [],
-    report_frequency: ['weekly', 'biweekly', 'monthly', 'none'].includes(report_frequency) ? report_frequency : 'weekly',
+    report_frequency: ['weekly', 'biweekly', 'monthly', 'none'].includes(report_frequency) ? report_frequency : (template?.report_frequency || 'weekly'),
     advanced_tools: !!advanced_tools,
     site_address,
     status: status || 'draft',
     created_by: req.user._id,
   });
 
-  res.status(201).json({ success: true, data: project });
+  // Stages and tasks from a template, dated from the project's start.
+  let fromTemplate = null;
+  if (template) {
+    fromTemplate = await require('./portfolioController').applyTemplate(req, project, template._id);
+    if (fromTemplate?.planned_end_date) project.planned_end_date = fromTemplate.planned_end_date;
+  }
+  res.status(201).json({ success: true, data: { ...project.toJSON(), from_template: fromTemplate } });
   await audit(req, 'CREATE_PROJECT', 'projects', `${req.user.name} created project ${project.code} — ${project.name}`, { code: project.code, contract_value: project.contract_value });
 };
 
@@ -294,6 +331,33 @@ const update = async (req, res) => {
     'report_frequency', 'advanced_tools',
   ];
   for (const f of fields) if (req.body[f] !== undefined) project[f] = req.body[f];
+
+  // How the client pays, and what an hour is billed at.
+  if (req.body.billing_mode !== undefined) {
+    if (!['stages', 'hourly', 'retainer'].includes(req.body.billing_mode)) {
+      return res.status(400).json({ success: false, message: 'Bill by stage, by the hour, or as a retainer.' });
+    }
+    project.billing_mode = req.body.billing_mode;
+  }
+  if (req.body.default_bill_rate !== undefined) {
+    const r = Number(req.body.default_bill_rate);
+    if (!Number.isFinite(r) || r < 0) return res.status(400).json({ success: false, message: 'The hourly rate must be zero or more.' });
+    project.default_bill_rate = hoursService.round2(r);
+  }
+  if (req.body.bill_rates !== undefined) {
+    if (!Array.isArray(req.body.bill_rates)) return res.status(400).json({ success: false, message: 'Rates must be a list.' });
+    const onProject = new Set(projectPeople(project));
+    const rates = [];
+    for (const r of req.body.bill_rates) {
+      const rate = Number(r?.rate);
+      if (!r?.employee_id || !onProject.has(String(r.employee_id))) {
+        return res.status(400).json({ success: false, message: 'Rates can only be set for people on the project.' });
+      }
+      if (!Number.isFinite(rate) || rate < 0) return res.status(400).json({ success: false, message: 'Each rate must be zero or more.' });
+      if (rate > 0) rates.push({ employee_id: r.employee_id, rate: hoursService.round2(rate) });
+    }
+    project.bill_rates = rates;
+  }
 
   if (req.body.customer_id !== undefined) {
     if (req.body.customer_id) {
@@ -344,6 +408,11 @@ const remove = async (req, res) => {
   await Promise.all([
     ProjectMilestone.deleteMany(filter),
     ProjectTask.deleteMany(filter),
+    ProjectTaskActivity.deleteMany(filter),
+    ProjectSprint.deleteMany(filter),
+    ProjectRelease.deleteMany(filter),
+    ProjectRisk.deleteMany(filter),
+    ProjectClientRequest.deleteMany(filter),
     ProjectVariation.deleteMany(filter),
     ProjectTimeLog.deleteMany(filter),
     // Everything else the project owns. Left behind these become rows keyed to
@@ -441,48 +510,508 @@ const removeMilestone = async (req, res) => {
 
 /* ── Tasks ────────────────────────────────────────────────────────────────── */
 
+const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done', 'blocked'];
+const TASK_PRIORITIES = ['low', 'normal', 'high', 'urgent'];
+const TASK_TYPES = ['task', 'feature', 'bug', 'chore'];
+const STATUS_LABEL = { todo: 'To do', in_progress: 'In progress', review: 'In review', done: 'Done', blocked: 'Blocked' };
+const MAX_LABELS = 8;
+const MAX_CHECKLIST = 50;
+const isId = (v) => typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+const dayText = (d) => (d ? new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'none');
+const taskLink = (projectId, taskId) => `/projects/${projectId}?tab=progress&task=${taskId}`;
+
+/** The people a project's work can go to: its lead and its team. */
+const projectPeople = (project) => [project.manager_id, ...(project.team || [])]
+  .filter(Boolean).map((p) => String(p._id || p));
+
+/**
+ * Read and check what a task may be set to. Only fields present are returned,
+ * so the same reader serves a new task and a partial update.
+ */
+async function readTaskInput(req, project, existing) {
+  const b = req.body || {};
+  const out = {};
+  const bad = (message) => ({ error: message });
+
+  if (b.name !== undefined || !existing) {
+    const name = String(b.name || '').trim();
+    if (!name) return bad('A task name is required.');
+    if (name.length > 200) return bad('Keep the task name under 200 characters.');
+    out.name = name;
+  }
+  if (b.description !== undefined) {
+    const d = String(b.description || '');
+    if (d.length > 8000) return bad('The description is too long.');
+    out.description = d;
+  }
+  if (b.status !== undefined) {
+    if (!TASK_STATUSES.includes(b.status)) return bad('That is not a task status.');
+    out.status = b.status;
+  }
+  if (b.priority !== undefined) {
+    if (!TASK_PRIORITIES.includes(b.priority)) return bad('Priority must be low, normal, high or urgent.');
+    out.priority = b.priority;
+  }
+  if (b.type !== undefined) {
+    if (!TASK_TYPES.includes(b.type)) return bad('A task is a task, feature, bug or chore.');
+    out.type = b.type;
+  }
+  if (b.story_points !== undefined) {
+    if (b.story_points === null || b.story_points === '') out.story_points = null;
+    else {
+      const p = Number(b.story_points);
+      if (!Number.isFinite(p) || p < 0 || p > 100) return bad('Points must be between 0 and 100.');
+      out.story_points = p;
+    }
+  }
+  if (b.sprint_id !== undefined) {
+    if (!b.sprint_id) out.sprint_id = null;
+    else {
+      const sp = isId(b.sprint_id) && await ProjectSprint.findOne({ _id: b.sprint_id, project_id: project._id, tenant_id: req.tenant_id }).select('status name').lean();
+      if (!sp) return bad('That sprint was not found on this project.');
+      if (sp.status === 'completed' && String(existing?.sprint_id || '') !== String(sp._id)) return bad(`${sp.name} is finished. Plan the work into a current or later sprint.`);
+      out.sprint_id = b.sprint_id;
+    }
+  }
+  if (b.release_id !== undefined) {
+    if (!b.release_id) out.release_id = null;
+    else {
+      const rl = isId(b.release_id) && await ProjectRelease.findOne({ _id: b.release_id, project_id: project._id, tenant_id: req.tenant_id }).select('status name').lean();
+      if (!rl) return bad('That release was not found on this project.');
+      if (rl.status === 'released' && String(existing?.release_id || '') !== String(rl._id)) return bad(`${rl.name} has shipped. Put the work in a later release.`);
+      out.release_id = b.release_id;
+    }
+  }
+  if (b.weight !== undefined) {
+    const w = Number(b.weight);
+    if (!Number.isFinite(w) || w < 0) return bad('Weight must be zero or more.');
+    out.weight = w;
+  }
+  if (b.estimate_hours !== undefined) {
+    if (b.estimate_hours === null || b.estimate_hours === '') out.estimate_hours = null;
+    else {
+      const h = Number(b.estimate_hours);
+      if (!Number.isFinite(h) || h < 0 || h > 10000) return bad('The estimate must be a number of hours.');
+      out.estimate_hours = h;
+    }
+  }
+  if (b.position !== undefined) {
+    const pos = Number(b.position);
+    if (!Number.isFinite(pos)) return bad('Position must be a number.');
+    out.position = pos;
+  }
+  for (const f of ['start_date', 'due_date']) {
+    if (b[f] === undefined) continue;
+    if (b[f] === null || b[f] === '') { out[f] = null; continue; }
+    const d = new Date(b[f]);
+    if (Number.isNaN(d.getTime())) return bad(`${f === 'due_date' ? 'Due' : 'Start'} date is not a date.`);
+    out[f] = d;
+  }
+  const start = out.start_date !== undefined ? out.start_date : existing?.start_date;
+  const due = out.due_date !== undefined ? out.due_date : existing?.due_date;
+  if (start && due && new Date(due) < new Date(start)) return bad('The due date is before the start date.');
+
+  if (b.milestone_id !== undefined) {
+    if (!b.milestone_id) out.milestone_id = null;
+    else {
+      if (!isId(b.milestone_id)) return bad('That stage was not found on this project.');
+      const m = await ProjectMilestone.exists({ _id: b.milestone_id, project_id: project._id, tenant_id: req.tenant_id });
+      if (!m) return bad('That stage was not found on this project.');
+      out.milestone_id = b.milestone_id;
+    }
+  }
+  if (b.assignee_id !== undefined) {
+    if (!b.assignee_id) out.assignee_id = null;
+    else {
+      // Someone off the project can't open it, so a task given to them would
+      // sit where they can never see it.
+      if (!isId(b.assignee_id) || !projectPeople(project).includes(String(b.assignee_id))) {
+        return bad('Tasks go to the project lead or someone on the team. Add them to the team first.');
+      }
+      out.assignee_id = b.assignee_id;
+    }
+  }
+  if (b.labels !== undefined) {
+    if (!Array.isArray(b.labels)) return bad('Labels must be a list.');
+    const seen = new Set();
+    const labels = [];
+    for (const raw of b.labels) {
+      const l = String(raw || '').trim().replace(/\s+/g, ' ');
+      if (!l) continue;
+      if (l.length > 30) return bad('Keep each label under 30 characters.');
+      if (seen.has(l.toLowerCase())) continue;
+      seen.add(l.toLowerCase());
+      labels.push(l);
+    }
+    if (labels.length > MAX_LABELS) return bad(`A task can have up to ${MAX_LABELS} labels.`);
+    out.labels = labels;
+  }
+  if (b.depends_on !== undefined) {
+    if (!Array.isArray(b.depends_on)) return bad('What a task waits for must be a list.');
+    const ids = [...new Set(b.depends_on.map(String))];
+    if (ids.length > 20) return bad('A task can wait for up to 20 others.');
+    if (ids.some((x) => !isId(x))) return bad('That task was not found on this project.');
+    if (existing && ids.includes(String(existing._id))) return bad('A task cannot wait for itself.');
+    if (ids.length) {
+      const all = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id }).select('depends_on').lean();
+      const here = new Set(all.map((t) => String(t._id)));
+      if (ids.some((x) => !here.has(x))) return bad('That task was not found on this project.');
+      if (existing && deps.wouldLoop(all, existing._id, ids)) {
+        return bad('That would make tasks wait for each other in a circle, so none could ever start.');
+      }
+    }
+    out.depends_on = ids;
+  }
+  if (b.checklist !== undefined) {
+    if (!Array.isArray(b.checklist)) return bad('The checklist must be a list.');
+    if (b.checklist.length > MAX_CHECKLIST) return bad(`A checklist can have up to ${MAX_CHECKLIST} items.`);
+    const before = new Map((existing?.checklist || []).map((c) => [String(c._id), c]));
+    const items = [];
+    for (const c of b.checklist) {
+      const text = String(c?.text || '').trim();
+      if (!text) continue;
+      if (text.length > 300) return bad('Keep each checklist item under 300 characters.');
+      const prev = c?.id || c?._id ? before.get(String(c.id || c._id)) : null;
+      const done = !!c.done;
+      items.push({
+        ...(prev ? { _id: prev._id } : {}),
+        text, done,
+        done_at: done ? (prev?.done && prev.done_at ? prev.done_at : new Date()) : null,
+      });
+    }
+    out.checklist = items;
+  }
+  return { fields: out };
+}
+
+/** Plain words for what changed, kept with the task. */
+async function describeChanges(req, task, fields) {
+  const changes = [];
+  const names = async (Model, ids) => {
+    const list = ids.filter(Boolean);
+    if (!list.length) return {};
+    const rows = await Model.find({ _id: { $in: list }, tenant_id: req.tenant_id }).select('name').lean();
+    return Object.fromEntries(rows.map((r) => [String(r._id), r.name]));
+  };
+  const same = (a, b) => String(a ?? '') === String(b ?? '');
+  const sameDay = (a, b) => (a ? new Date(a).toISOString().slice(0, 10) : '') === (b ? new Date(b).toISOString().slice(0, 10) : '');
+
+  if (fields.name !== undefined && fields.name !== task.name) changes.push({ field: 'name', from: task.name, to: fields.name });
+  if (fields.status !== undefined && fields.status !== task.status) {
+    changes.push({ field: 'status', from: STATUS_LABEL[task.status], to: STATUS_LABEL[fields.status] });
+  }
+  if (fields.priority !== undefined && fields.priority !== task.priority) changes.push({ field: 'priority', from: task.priority, to: fields.priority });
+  for (const f of ['start_date', 'due_date']) {
+    if (fields[f] !== undefined && !sameDay(fields[f], task[f])) changes.push({ field: f, from: dayText(task[f]), to: dayText(fields[f]) });
+  }
+  if (fields.estimate_hours !== undefined && !same(fields.estimate_hours, task.estimate_hours)) {
+    changes.push({ field: 'estimate_hours', from: task.estimate_hours == null ? 'none' : `${task.estimate_hours}h`, to: fields.estimate_hours == null ? 'none' : `${fields.estimate_hours}h` });
+  }
+  if (fields.assignee_id !== undefined && !same(fields.assignee_id, task.assignee_id)) {
+    const n = await names(Employee, [task.assignee_id, fields.assignee_id]);
+    changes.push({ field: 'assignee', from: n[String(task.assignee_id)] || 'nobody', to: n[String(fields.assignee_id)] || 'nobody' });
+  }
+  if (fields.depends_on !== undefined) {
+    const before = (task.depends_on || []).map(String).sort();
+    const after = [...fields.depends_on].map(String).sort();
+    if (before.join() !== after.join()) {
+      const n = await names(ProjectTask, [...before, ...after]);
+      const list = (ids) => (ids.length ? ids.map((x) => n[x] || 'a removed task').join(', ') : 'nothing');
+      changes.push({ field: 'waits_for', from: list(before), to: list(after) });
+    }
+  }
+  if (fields.type !== undefined && fields.type !== (task.type || 'task')) changes.push({ field: 'type', from: task.type || 'task', to: fields.type });
+  if (fields.story_points !== undefined && !same(fields.story_points, task.story_points)) {
+    changes.push({ field: 'story_points', from: task.story_points == null ? 'none' : String(task.story_points), to: fields.story_points == null ? 'none' : String(fields.story_points) });
+  }
+  if (fields.sprint_id !== undefined && !same(fields.sprint_id, task.sprint_id)) {
+    const n = await names(ProjectSprint, [task.sprint_id, fields.sprint_id]);
+    changes.push({ field: 'sprint', from: n[String(task.sprint_id)] || 'backlog', to: n[String(fields.sprint_id)] || 'backlog' });
+  }
+  if (fields.release_id !== undefined && !same(fields.release_id, task.release_id)) {
+    const n = await names(ProjectRelease, [task.release_id, fields.release_id]);
+    changes.push({ field: 'release', from: n[String(task.release_id)] || 'none', to: n[String(fields.release_id)] || 'none' });
+  }
+  if (fields.milestone_id !== undefined && !same(fields.milestone_id, task.milestone_id)) {
+    const n = await names(ProjectMilestone, [task.milestone_id, fields.milestone_id]);
+    changes.push({ field: 'stage', from: n[String(task.milestone_id)] || 'none', to: n[String(fields.milestone_id)] || 'none' });
+  }
+  return changes;
+}
+
+const logActivity = (req, task, data) => ProjectTaskActivity.create({
+  tenant_id: req.tenant_id,
+  project_id: task.project_id,
+  task_id: task._id,
+  author_id: req.user._id,
+  author_name: req.user.name,
+  ...data,
+});
+
+function tellAssignee(req, project, task) {
+  if (!task.assignee_id) return;
+  notifyLater('project_task_assigned', {
+    tenantId: req.tenant_id,
+    employees: [task.assignee_id],
+    actor: req.user,
+    title: `${req.user.name} gave you a task on ${project.code}`,
+    message: `${task.name}${task.due_date ? ` · due ${dayText(task.due_date)}` : ''}`,
+    link: taskLink(project._id, task._id),
+  });
+}
+
 const addTask = async (req, res) => {
   const project = await findScoped(req);
   if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
-  const { name, description, milestone_id, weight, assignee_id, due_date, status } = req.body;
-  if (!name) return res.status(400).json({ success: false, message: 'A task name is required.' });
+  const { fields, error } = await readTaskInput(req, project, null);
+  if (error) return res.status(400).json({ success: false, message: error });
+
+  // New work goes to the bottom of its column.
+  const status = fields.status || 'todo';
+  const last = await ProjectTask.findOne({ project_id: project._id, tenant_id: req.tenant_id, status })
+    .sort({ position: -1 }).select('position').lean();
 
   const task = await ProjectTask.create({
+    weight: 1,
+    priority: 'normal',
+    ...fields,
+    status,
+    position: fields.position ?? (last ? (last.position || 0) + 1 : 0),
+    completed_at: status === 'done' ? new Date() : null,
     tenant_id: req.tenant_id,
     project_id: project._id,
-    milestone_id: milestone_id || null,
-    name, description,
-    weight: weight !== undefined ? Number(weight) : 1,
-    assignee_id: assignee_id || null,
-    due_date: due_date || null,
-    status: status || 'todo',
     created_by: req.user._id,
   });
+  await logActivity(req, task, { kind: 'change', changes: [{ field: 'created', from: '', to: task.name }] });
 
   const progress = await projectService.recalculate(project._id, req.tenant_id);
   res.status(201).json({ success: true, data: task, project_progress: progress });
+  if (String(task.assignee_id || '') !== String(await callerEmployeeId(req) || '')) tellAssignee(req, project, task);
+};
+
+/** One task with everything said and done on it, and the files attached. */
+const getTask = async (req, res) => {
+  const { project, doc } = await findChild(req, ProjectTask, 'taskId');
+  if (!doc) return notFound(res, project, 'Task');
+  await doc.populate([{ path: 'assignee_id', select: 'name' }, { path: 'created_by', select: 'name' }]);
+  const [activity, files] = await Promise.all([
+    ProjectTaskActivity.find({ task_id: doc._id, tenant_id: req.tenant_id })
+      .populate('mentions', 'name').sort({ createdAt: 1 }).lean(),
+    ProjectDocument.find({ task_id: doc._id, tenant_id: req.tenant_id, project_id: project._id })
+      .populate('uploaded_by', 'name').sort({ createdAt: -1 }).lean(),
+  ]);
+  // Hours booked against the task, approved or waiting; turned-down hours don't count.
+  const [booked] = await ProjectTimeLog.aggregate([
+    { $match: { tenant_id: project.tenant_id, project_id: project._id, task_id: doc._id, status: { $ne: 'rejected' } } },
+    { $group: { _id: null, hours: { $sum: '$hours' }, approved: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$status', 'approved'] }, 'approved'] }, '$hours', 0] } } } },
+  ]);
+  res.json({
+    success: true,
+    data: {
+      hours: { booked: projectService.round2(booked?.hours || 0), approved: projectService.round2(booked?.approved || 0) },
+      task: doc.toJSON(),
+      activity: withIds(activity).map((a) => ({ ...a, mine: String(a.author_id) === String(req.user._id) })),
+      files: withIds(files),
+    },
+  });
 };
 
 const updateTask = async (req, res) => {
   const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
   if (!task) return notFound(res, project, 'Task');
+  const { fields, error } = await readTaskInput(req, project, task);
+  if (error) return res.status(400).json({ success: false, message: error });
 
-  for (const f of ['name', 'description', 'milestone_id', 'weight', 'assignee_id', 'due_date', 'status']) {
-    if (req.body[f] !== undefined) task[f] = req.body[f];
-  }
+  const changes = await describeChanges(req, task, fields);
+  const assigneeBefore = String(task.assignee_id || '');
+  // The due reminder starts over for a new date.
+  if (fields.due_date !== undefined) task.due_alert = undefined;
+  Object.assign(task, fields);
   task.completed_at = task.status === 'done' ? (task.completed_at || new Date()) : null;
 
   await task.save();
+  if (changes.length) await logActivity(req, task, { kind: 'change', changes });
   const progress = await projectService.recalculate(task.project_id, req.tenant_id);
-  res.json({ success: true, data: task, project_progress: progress });
+
+  // What this change does to the work around it: tasks waiting for this one
+  // that now start before it is due, and starting work whose turn hasn't come.
+  const all = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id })
+    .select('name status start_date due_date depends_on').lean();
+  const issues = deps.findIssues(all);
+  const knockOn = issues.filter((i) => i.waits_for_id === String(task._id));
+  const warnings = [];
+  if (fields.status === 'in_progress' || fields.status === 'review') {
+    const open = all.filter((t) => (task.depends_on || []).map(String).includes(String(t._id)) && t.status !== 'done');
+    if (open.length) warnings.push(`This waits for ${open.map((t) => t.name).join(', ')}, which ${open.length === 1 ? 'isn\'t' : 'aren\'t'} done yet.`);
+  }
+  res.json({ success: true, data: task, project_progress: progress, knock_on: knockOn, warnings, dependency_issues: issues });
+
+  const assigneeNow = String(task.assignee_id || '');
+  if (assigneeNow && assigneeNow !== assigneeBefore && assigneeNow !== String(await callerEmployeeId(req) || '')) {
+    tellAssignee(req, project, task);
+  }
 };
 
 const removeTask = async (req, res) => {
   const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
   if (!task) return notFound(res, project, 'Task');
   await task.deleteOne();
+  await ProjectTaskActivity.deleteMany({ task_id: task._id, tenant_id: req.tenant_id });
+  // Nothing waits for a task that's gone.
+  await ProjectTask.updateMany({ project_id: task.project_id, tenant_id: req.tenant_id, depends_on: task._id }, { $pull: { depends_on: task._id } });
+  // Files stay with the project; they only stop pointing at a task that's gone.
+  await ProjectDocument.updateMany({ task_id: task._id, tenant_id: req.tenant_id }, { $unset: { task_id: '' } });
   const progress = await projectService.recalculate(task.project_id, req.tenant_id);
   res.json({ success: true, project_progress: progress });
+};
+
+/**
+ * Push back the tasks that wait for this one (and those that wait for them)
+ * just far enough that none starts before what it waits for is due. Each keeps
+ * its length; finished work stays put. Every move is written in the history
+ * of the task it moved.
+ */
+const pushBackWaiting = async (req, res) => {
+  const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
+  if (!task) return notFound(res, project, 'Task');
+  const all = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id })
+    .select('name status start_date due_date depends_on').lean();
+  const moves = deps.planShift(all, task._id);
+  const byId = new Map(all.map((t) => [String(t._id), t]));
+  for (const m of moves) {
+    const before = byId.get(m.id);
+    await ProjectTask.updateOne({ _id: m.id, tenant_id: req.tenant_id }, {
+      $set: {
+        start_date: m.start_date ? new Date(`${m.start_date}T00:00:00Z`) : null,
+        due_date: m.due_date ? new Date(`${m.due_date}T00:00:00Z`) : null,
+      },
+      // A new date means a new due reminder.
+      $unset: { due_alert: '' },
+    });
+    await ProjectTaskActivity.create({
+      tenant_id: req.tenant_id, project_id: project._id, task_id: m.id,
+      kind: 'change', author_id: req.user._id, author_name: req.user.name,
+      changes: [
+        ...(before.start_date ? [{ field: 'start_date', from: dayText(before.start_date), to: dayText(m.start_date) }] : []),
+        ...(before.due_date ? [{ field: 'due_date', from: dayText(before.due_date), to: dayText(m.due_date) }] : []),
+        { field: 'pushed_back', from: task.name, to: `${m.days} day${m.days === 1 ? '' : 's'}` },
+      ],
+    });
+  }
+  const after = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id })
+    .select('name status start_date due_date depends_on').lean();
+  res.json({ success: true, data: { moved: moves, dependency_issues: deps.findIssues(after) } });
+  if (moves.length) {
+    await audit(req, 'PUSH_BACK_TASKS', 'projects',
+      `${req.user.name} pushed back ${moves.length} task${moves.length === 1 ? '' : 's'} waiting for ${task.name} on ${project.code}`,
+      { task: task.name, moved: moves.length });
+  }
+};
+
+/**
+ * A comment on a task. Whoever has the task, whoever made it, anyone who has
+ * commented before and anyone named with @ hears about it.
+ */
+const commentOnTask = async (req, res) => {
+  const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
+  if (!task) return notFound(res, project, 'Task');
+  const body = String(req.body?.body || '').trim();
+  if (!body) return res.status(400).json({ success: false, message: 'Write something first.' });
+  if (body.length > 4000) return res.status(400).json({ success: false, message: 'Keep a comment under 4000 characters.' });
+
+  // Only people on the project can be named: anyone else couldn't open it.
+  const onProject = new Set(projectPeople(project));
+  const mentions = [...new Set((Array.isArray(req.body.mentions) ? req.body.mentions : []).map(String))]
+    .filter((id) => onProject.has(id));
+
+  const entry = await logActivity(req, task, { kind: 'comment', body, mentions });
+  await entry.populate('mentions', 'name');
+  res.status(201).json({ success: true, data: { ...entry.toJSON(), mine: true } });
+
+  const earlier = await ProjectTaskActivity.distinct('author_id', { task_id: task._id, tenant_id: req.tenant_id, kind: 'comment' });
+  const short = body.length > 140 ? `${body.slice(0, 137)}...` : body;
+  if (mentions.length) {
+    notifyLater('project_task_comment', {
+      tenantId: req.tenant_id, employees: mentions, actor: req.user,
+      title: `${req.user.name} mentioned you on ${task.name}`,
+      message: short, link: taskLink(project._id, task._id),
+    });
+  }
+  // Followers who weren't named hear in the ordinary way; nobody hears twice.
+  const named = mentions.length
+    ? (await Employee.find({ _id: { $in: mentions }, tenant_id: req.tenant_id }).select('user_id').lean()).map((e) => String(e.user_id || ''))
+    : [];
+  const assigneeUser = task.assignee_id
+    ? (await Employee.findOne({ _id: task.assignee_id, tenant_id: req.tenant_id }).select('user_id').lean())?.user_id
+    : null;
+  const followers = [...new Set([task.created_by, assigneeUser, ...earlier].filter(Boolean).map(String))]
+    .filter((id) => !named.includes(id));
+  if (followers.length) {
+    notifyLater('project_task_comment', {
+      tenantId: req.tenant_id, users: followers, actor: req.user,
+      title: `${req.user.name} commented on ${task.name}`,
+      message: short, link: taskLink(project._id, task._id),
+    });
+  }
+};
+
+/** Change or take back your own comment. Managers can remove any. */
+const editTaskComment = async (req, res) => {
+  const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
+  if (!task) return notFound(res, project, 'Task');
+  const entry = await ProjectTaskActivity.findOne({ _id: req.params.commentId, task_id: task._id, tenant_id: req.tenant_id, kind: 'comment' });
+  if (!entry) return res.status(404).json({ success: false, message: 'Comment not found.' });
+  const mine = String(entry.author_id) === String(req.user._id);
+
+  if (req.method === 'DELETE') {
+    if (!mine && !isProjectStaff(req) && !(await isLeadOf(req, project))) {
+      return res.status(403).json({ success: false, message: 'You can only remove your own comments.' });
+    }
+    await entry.deleteOne();
+    return res.json({ success: true });
+  }
+  if (!mine) return res.status(403).json({ success: false, message: 'You can only change your own comments.' });
+  const body = String(req.body?.body || '').trim();
+  if (!body) return res.status(400).json({ success: false, message: 'Write something first.' });
+  if (body.length > 4000) return res.status(400).json({ success: false, message: 'Keep a comment under 4000 characters.' });
+  entry.body = body;
+  entry.edited_at = new Date();
+  await entry.save();
+  await entry.populate('mentions', 'name');
+  res.json({ success: true, data: { ...entry.toJSON(), mine: true } });
+};
+
+/**
+ * The caller's project work across every project they can open: what is
+ * theirs and not done, soonest due first, with the project it belongs to.
+ */
+const myTasks = async (req, res) => {
+  const empId = await callerEmployeeId(req);
+  if (!empId) return res.json({ success: true, data: [], linked: false });
+  const filter = { tenant_id: req.tenant_id, assignee_id: empId };
+  filter.status = req.query.include_done === '1' ? { $in: TASK_STATUSES } : { $ne: 'done' };
+  const tasks = await ProjectTask.find(filter)
+    .populate('project_id', 'code name status manager_id team')
+    .sort({ due_date: 1, position: 1 })
+    .limit(300)
+    .lean();
+  // A task on a closed project, or one they have since been taken off, isn't
+  // theirs to work any more.
+  const live = tasks.filter((t) => t.project_id
+    && ['draft', 'active', 'on_hold'].includes(t.project_id.status)
+    && projectPeople(t.project_id).includes(String(empId)));
+  // Undated work goes after dated work.
+  live.sort((a, b) => (a.due_date ? 0 : 1) - (b.due_date ? 0 : 1)
+    || new Date(a.due_date || 0) - new Date(b.due_date || 0));
+  res.json({
+    success: true,
+    linked: true,
+    data: live.map((t) => ({
+      ...withId(t),
+      project: { id: String(t.project_id._id), code: t.project_id.code, name: t.project_id.name, status: t.project_id.status },
+      project_id: String(t.project_id._id),
+    })),
+  });
 };
 
 /* ── Variations ───────────────────────────────────────────────────────────── */
@@ -582,6 +1111,7 @@ const logTime = async (req, res) => {
     hourly_rate: rate,
     cost: projectService.round2(worked * rate),
     notes,
+    billable: req.body.billable !== false,
     created_by: req.user._id,
   });
 
@@ -591,6 +1121,10 @@ const logTime = async (req, res) => {
 const removeTime = async (req, res) => {
   const { project, doc: log } = await findChild(req, ProjectTimeLog, 'logId');
   if (!log) return notFound(res, project, 'Time entry');
+  // Hours on a live invoice stay, or the invoice would bill time that isn't there.
+  if (log.invoice_id && await Invoice.exists({ _id: log.invoice_id, tenant_id: req.tenant_id, status: { $ne: 'void' } })) {
+    return res.status(400).json({ success: false, message: 'These hours are on an invoice. Void the invoice first.' });
+  }
   await log.deleteOne();
   res.json({ success: true });
 };
@@ -618,10 +1152,221 @@ const billing = async (req, res) => {
     }).select('name billable_amount actual_end').sort({ sequence: 1 }).lean(),
   ]);
 
+  // Hours: what's ready to bill, and how this month and last sit against a
+  // retainer. Only worked out for projects that bill that way.
+  const mode = project.billing_mode || 'stages';
+  let hours = null;
+  if (mode !== 'stages') {
+    const thisMonth = hoursService.monthKey(new Date());
+    const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - 1);
+    const lastMonth = hoursService.monthKey(d);
+    const [open, totals, months] = await Promise.all([
+      mode === 'hourly' ? hoursService.unbilled(project, req.tenant_id) : null,
+      hoursService.hourTotals(project, req.tenant_id),
+      mode === 'retainer' ? Promise.all([lastMonth, thisMonth].map((m) => hoursService.retainerMonth(project, req.tenant_id, m))) : null,
+    ]);
+    const recurring = project.retainer?.recurring_id
+      ? await RecurringInvoice.findOne({ _id: project.retainer.recurring_id, tenant_id: req.tenant_id }).select('status next_run total count').lean()
+      : null;
+    hours = {
+      totals,
+      unbilled: open && { people: open.people, hours: open.hours, amount: open.amount, missing_rate: open.missing_rate },
+      retainer_months: months,
+      retainer_schedule: recurring && { id: String(recurring._id), status: recurring.status, next_run: recurring.next_run, total: recurring.total, count: recurring.count },
+    };
+  }
+
   res.json({
     success: true,
-    data: { position, invoices: withIds(invoices), billable_milestones: withIds(billable) },
+    data: {
+      position, invoices: withIds(invoices), billable_milestones: withIds(billable),
+      billing_mode: mode,
+      default_bill_rate: project.default_bill_rate || 0,
+      bill_rates: (project.bill_rates || []).map((r) => ({ employee_id: String(r.employee_id), rate: r.rate })),
+      retainer: {
+        amount: project.retainer?.amount || 0, included_hours: project.retainer?.included_hours || 0,
+        overage_rate: project.retainer?.overage_rate || 0, active: !!recurringActive(project),
+      },
+      hours,
+    },
   });
+};
+
+const recurringActive = (project) => !!project.retainer?.recurring_id;
+
+/** Number the next invoice and create it; shared by the hourly and retainer bills. */
+const newProjectInvoice = (req, project, { lines, dueDate, notes }) => {
+  const subtotal = hoursService.round2(lines.reduce((s, l) => s + l.total, 0));
+  return receivables.createNumbered({
+    tenant_id: req.tenant_id, branch_id: project.branch_id,
+    customer_id: project.customer_id, customer_name: project.customer_name,
+    issue_date: new Date(), due_date: dueDate, lines,
+    subtotal, tax_amount: 0, total: subtotal, amount_paid: 0, amount_due: subtotal,
+    status: 'draft', notes, project_id: project._id, work_value: subtotal, retention_amount: 0,
+    created_by: req.user._id,
+  });
+};
+
+const readDue = (body, project) => {
+  if (body.due_date) {
+    const d = new Date(body.due_date);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return new Date(Date.now() + (project.payment_terms_days ?? 30) * 86400000);
+};
+
+/**
+ * Bill approved, billable hours not yet on an invoice: one line per person at
+ * their rate, saying which days it covers. The hours are marked as billed on
+ * it, so they can't go on a second invoice (unless this one is voided).
+ */
+const invoiceHours = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (!project.customer_id) return res.status(400).json({ success: false, message: 'Link a client to the project before invoicing.' });
+  const upTo = req.body?.up_to ? new Date(`${String(req.body.up_to).slice(0, 10)}T00:00:00Z`) : null;
+  const due = readDue(req.body || {}, project);
+  if (!due) return res.status(400).json({ success: false, message: 'The due date is not a date.' });
+
+  const open = await hoursService.unbilled(project, req.tenant_id, { upTo });
+  if (!open.entries.length) return res.status(400).json({ success: false, message: 'There are no approved billable hours waiting to be billed.' });
+  if (open.missing_rate.length) {
+    return res.status(400).json({ success: false, message: `Set a bill rate for ${open.missing_rate.join(', ')} first (Billing, Hourly rates).` });
+  }
+  const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const lines = open.people.map((p) => ({
+    description: `${p.name}: ${p.hours} hours, ${day(p.from)}${+new Date(p.from) !== +new Date(p.to) ? ` to ${day(p.to)}` : ''}`,
+    quantity: p.hours, unit_price: p.rate, tax_rate: 0, total: p.amount,
+  }));
+  const invoice = await newProjectInvoice(req, project, {
+    lines, dueDate: due, notes: req.body?.notes || `Time on ${project.name}`,
+  });
+  // Mark each hour with the invoice and the rate it went out at.
+  const byRate = new Map();
+  for (const l of open.entries) {
+    const rate = hoursService.rateFor(project, l.employee_id?._id || l.employee_id);
+    byRate.set(rate, [...(byRate.get(rate) || []), l._id]);
+  }
+  for (const [rate, ids] of byRate) {
+    await ProjectTimeLog.updateMany({ _id: { $in: ids } }, { $set: { invoice_id: invoice._id, bill_rate: rate } });
+  }
+  res.status(201).json({ success: true, data: invoice });
+  await audit(req, 'PROJECT_HOURS_INVOICE', 'projects',
+    `${req.user.name} billed ${open.hours} hours on ${project.code} as ${invoice.invoice_number}`,
+    { invoice_number: invoice.invoice_number, hours: open.hours, amount: open.amount });
+};
+
+/**
+ * Set up (or change) a monthly retainer. It runs on a recurring invoice, so it
+ * is made, numbered, sent and chased like any other; the invoices it makes
+ * land on the project.
+ */
+const setRetainer = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (!project.customer_id) return res.status(400).json({ success: false, message: 'Link a client to the project first.' });
+  const b = req.body || {};
+  const amountN = Number(b.amount);
+  const included = Number(b.included_hours ?? 0);
+  const overage = Number(b.overage_rate ?? 0);
+  if (!Number.isFinite(amountN) || amountN <= 0) return res.status(400).json({ success: false, message: 'Enter the monthly amount.' });
+  if (!Number.isFinite(included) || included < 0 || !Number.isFinite(overage) || overage < 0) {
+    return res.status(400).json({ success: false, message: 'Hours included and the rate for extra hours must be zero or more.' });
+  }
+  const amt = hoursService.round2(amountN);
+  const customer = await Customer.findOne({ _id: project.customer_id, tenant_id: req.tenant_id }).select('name email phone').lean();
+  const line = { description: `Monthly retainer: ${project.name}${included ? ` (${included} hours included)` : ''}`, quantity: 1, unit_price: amt, tax_rate: 0, total: amt };
+  const profileFields = {
+    name: `Retainer: ${project.code}`, project_id: project._id, branch_id: project.branch_id || null,
+    customer_id: project.customer_id, customer_name: customer?.name || project.customer_name,
+    customer_email: customer?.email || '', customer_phone: customer?.phone || '',
+    lines: [line], subtotal: amt, tax_amount: 0, total: amt,
+    due_days: Number.isFinite(Number(b.due_days)) ? Math.max(0, Number(b.due_days)) : (project.payment_terms_days ?? 14),
+    mode: b.mode === 'send' ? 'send' : 'draft',
+    send_by: b.mode === 'send' ? (customer?.email ? 'email' : customer?.phone ? 'sms' : 'none') : 'none',
+  };
+  let profile = project.retainer?.recurring_id
+    ? await RecurringInvoice.findOne({ _id: project.retainer.recurring_id, tenant_id: req.tenant_id })
+    : null;
+  if (profile && profile.status !== 'ended') {
+    Object.assign(profile, profileFields);
+    await profile.save();
+  } else {
+    const start = b.start_date ? new Date(`${String(b.start_date).slice(0, 10)}T00:00:00Z`) : (() => {
+      const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    })();
+    if (Number.isNaN(start.getTime())) return res.status(400).json({ success: false, message: 'The first invoice date is not a date.' });
+    profile = await RecurringInvoice.create({
+      ...profileFields, tenant_id: req.tenant_id, frequency: 'monthly', every: 1,
+      start_date: start, next_run: start, status: 'active',
+      created_by: req.user._id, created_by_name: req.user.name,
+    });
+  }
+  project.billing_mode = 'retainer';
+  project.set('retainer.amount', amt);
+  project.set('retainer.included_hours', included);
+  project.set('retainer.overage_rate', hoursService.round2(overage));
+  project.set('retainer.recurring_id', profile._id);
+  await project.save();
+  res.json({ success: true, data: { recurring_id: String(profile._id), next_run: profile.next_run } });
+  await audit(req, 'PROJECT_RETAINER', 'projects', `${req.user.name} set a ${project.currency} ${amt.toFixed(2)} monthly retainer on ${project.code}`, { amount: amt, included_hours: included });
+};
+
+/** End the retainer: no more monthly invoices. Invoices already made stay. */
+const stopRetainer = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (project.retainer?.recurring_id) {
+    await RecurringInvoice.updateOne({ _id: project.retainer.recurring_id, tenant_id: req.tenant_id }, { $set: { status: 'ended', next_run: null } });
+  }
+  project.set('retainer.recurring_id', undefined);
+  await project.save();
+  res.json({ success: true });
+  await audit(req, 'PROJECT_RETAINER_ENDED', 'projects', `${req.user.name} ended the retainer on ${project.code}`, {});
+};
+
+/** Bill a month's hours over the retainer, once. */
+const billRetainerOverage = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (!project.customer_id) return res.status(400).json({ success: false, message: 'Link a client to the project before invoicing.' });
+  const month = String(req.body?.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ success: false, message: 'Choose the month.' });
+  if (month >= hoursService.monthKey(new Date())) return res.status(400).json({ success: false, message: 'Bill a month once it is over.' });
+  const usage = await hoursService.retainerMonth(project, req.tenant_id, month);
+  if (usage.billed) return res.status(400).json({ success: false, message: `Hours over the retainer in ${usage.label} were already billed.` });
+  if (usage.over_hours <= 0) return res.status(400).json({ success: false, message: `${usage.label} stayed within the retainer.` });
+  if (!(usage.overage_rate > 0)) return res.status(400).json({ success: false, message: 'Set the rate for extra hours first.' });
+  if (usage.pending_hours > 0) {
+    return res.status(400).json({ success: false, message: `${usage.pending_hours} hours in ${usage.label} are still waiting for approval. Decide on them first.` });
+  }
+  const due = readDue(req.body || {}, project);
+  if (!due) return res.status(400).json({ success: false, message: 'The due date is not a date.' });
+  // Claim the month before making the invoice, so two clicks can't bill it twice.
+  const claimed = await Project.updateOne(
+    { _id: project._id, tenant_id: req.tenant_id, 'retainer.overage_billed': { $ne: month } },
+    { $addToSet: { 'retainer.overage_billed': month } },
+  );
+  if (!claimed.modifiedCount) return res.status(400).json({ success: false, message: `Hours over the retainer in ${usage.label} were already billed.` });
+  let invoice;
+  try {
+    invoice = await newProjectInvoice(req, project, {
+      lines: [{
+        description: `Hours over the retainer in ${usage.label}: ${usage.used_hours} worked, ${usage.included_hours} included`,
+        quantity: usage.over_hours, unit_price: usage.overage_rate, tax_rate: 0, total: usage.overage_amount,
+      }],
+      dueDate: due, notes: `Extra hours on ${project.name}, ${usage.label}`,
+    });
+  } catch (err) {
+    await Project.updateOne({ _id: project._id }, { $pull: { 'retainer.overage_billed': month } });
+    throw err;
+  }
+  await ProjectTimeLog.updateMany({
+    tenant_id: req.tenant_id, project_id: project._id, work_date: hoursService.monthRange(month),
+    status: { $nin: ['draft', 'submitted', 'rejected'] }, billable: { $ne: false }, invoice_id: null,
+  }, { $set: { invoice_id: invoice._id, bill_rate: usage.overage_rate } });
+  res.status(201).json({ success: true, data: invoice });
+  await audit(req, 'PROJECT_RETAINER_OVERAGE', 'projects', `${req.user.name} billed ${usage.over_hours} extra hours on ${project.code} for ${usage.label}`, { month, hours: usage.over_hours });
 };
 
 /**
@@ -1554,6 +2299,14 @@ const uploadDocument = async (req, res) => {
     });
   }
 
+  let taskId = null;
+  if (req.body.task_id) {
+    const task = isId(req.body.task_id)
+      && await ProjectTask.exists({ _id: req.body.task_id, project_id: project._id, tenant_id: req.tenant_id });
+    if (!task) return res.status(400).json({ success: false, message: 'That task was not found on this project.' });
+    taskId = req.body.task_id;
+  }
+
   const { url, public_id, size } = await uploadProjectFile(req.tenant_id, project._id, req.file);
 
   const doc = await ProjectDocument.create({
@@ -1567,6 +2320,7 @@ const uploadDocument = async (req, res) => {
     size: size || req.file.size,
     notes: req.body.notes,
     diary_id: req.body.diary_id || null,
+    task_id: taskId,
     uploaded_by: req.user._id,
   });
 
@@ -1585,14 +2339,17 @@ const removeDocument = async (req, res) => {
 module.exports = {
   list, get, create, update, remove, financials,
   addMilestone, updateMilestone, removeMilestone,
-  addTask, updateTask, removeTask,
+  addTask, getTask, updateTask, removeTask, pushBackWaiting, commentOnTask, editTaskComment, myTasks,
   addVariation, decideVariation, removeVariation,
   listTime, logTime, removeTime,
-  billing, createProgressInvoice, releaseRetention, certificate, listTypes,
+  billing, createProgressInvoice, invoiceHours, setRetainer, stopRetainer, billRetainerOverage, releaseRetention, certificate, listTypes,
   trackLink, revokeTrackLink, shareDocument, listMessages, postMessage,
+  readTaskInput, logActivity, tellAssignee,
   setBaseline, listBaselines, schedule, cashflow,
   eotAnalysis, listEot, createEot, updateEot, decideEot, removeEot,
   listDiary, saveDiary, removeDiary,
   listReports, createReport, extractReportText, commentOnReport, removeReport, leadOrManager,
   listDocuments, uploadDocument, removeDocument,
+  // Shared with the delivery controller.
+  findScoped, isLeadOf, callerEmployeeId,
 };

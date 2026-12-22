@@ -1,13 +1,14 @@
 /**
  * Daily checks for things that fall due: customer invoices gone overdue,
- * contracts about to end, and shared todos past their due date. Each is told once — an invoice when it first goes
+ * contracts about to end, shared todos past their due date, and project
+ * tasks coming due or overdue. Each is told once — an invoice when it first goes
  * overdue, a contract once per end date (moving the date re-arms it). Overdue
  * invoices are grouped into one notification per branch.
  *
  * Runs a few minutes after start and then every 6 hours; the flags make extra
  * runs harmless.
  */
-const { Invoice, Contract, Todo, CompanyDocument, User } = require('../models');
+const { Invoice, Contract, Todo, CompanyDocument, User, ProjectTask, Project } = require('../models');
 const { notify, money } = require('../services/staffNotifyService');
 
 const MS_DAY = 24 * 60 * 60 * 1000;
@@ -117,12 +118,53 @@ async function expiringDocuments(now) {
   return sent;
 }
 
+/**
+ * Project tasks due tomorrow or today, and ones gone overdue: the person who
+ * has the task hears once for each — moving the date starts it over.
+ */
+async function projectTasksDue(now) {
+  const today = new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const dayAfterTomorrow = new Date(today.getTime() + 2 * MS_DAY);
+  const tasks = await ProjectTask.find({
+    status: { $ne: 'done' },
+    assignee_id: { $ne: null },
+    due_date: { $ne: null, $lt: dayAfterTomorrow },
+  }).select('+due_alert tenant_id project_id assignee_id name due_date').lean();
+  if (!tasks.length) return 0;
+  const projects = await Project.find({ _id: { $in: [...new Set(tasks.map((t) => String(t.project_id)))] }, status: 'active' })
+    .select('code').lean();
+  const live = new Map(projects.map((p) => [String(p._id), p]));
+  let sent = 0;
+  for (const t of tasks) {
+    const project = live.get(String(t.project_id));
+    if (!project) continue;
+    const due = new Date(t.due_date);
+    const late = due < today;
+    const key = `${late ? 'late' : 'soon'}:${due.toISOString().slice(0, 10)}`;
+    if (t.due_alert === key) continue;
+    // Already told it was late; don't step back to "due soon".
+    if (!late && t.due_alert?.startsWith('late:')) continue;
+    const when = late ? `was due ${day(due)}` : due < new Date(today.getTime() + MS_DAY) ? 'is due today' : 'is due tomorrow';
+    await notify('project_task_due', {
+      tenantId: t.tenant_id,
+      employees: [t.assignee_id],
+      title: late ? `Overdue on ${project.code}: ${t.name}` : `Due ${due < new Date(today.getTime() + MS_DAY) ? 'today' : 'tomorrow'} on ${project.code}: ${t.name}`,
+      message: `This task ${when}.`,
+      link: `/projects/${t.project_id}?tab=progress&task=${t._id}`,
+    });
+    await ProjectTask.updateOne({ _id: t._id }, { $set: { due_alert: key } });
+    sent += 1;
+  }
+  return sent;
+}
+
 async function runDueAlerts(now = new Date()) {
   const invoices = await overdueInvoices(now);
   const contracts = await endingContracts(now);
   const todos = await overdueTodos(now);
   const documents = await expiringDocuments(now);
-  return { invoices, contracts, todos, documents };
+  const projectTasks = await projectTasksDue(now);
+  return { invoices, contracts, todos, documents, projectTasks };
 }
 
 const startDueAlerts = () => {
