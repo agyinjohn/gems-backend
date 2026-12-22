@@ -33,6 +33,7 @@ const {
   releaseStockForItems,
 } = require('../services/posReservationService');
 const { shortageFor } = require('../services/stockService');
+const lots = require('../services/lotService');
 
 const openShift = async (req, res) => {
   const branchId = await resolveWriteBranchId(req);
@@ -142,7 +143,13 @@ const initPaystackPayment = async (req, res) => {
     if (shortage) return res.status(400).json({ success: false, message: shortage });
     const total = p.price * item.quantity;
     subtotal += total;
-    enrichedItems.push({ product_id: p._id, product_name: p.name, quantity: item.quantity, unit_price: p.price, total });
+    let serials = [];
+    try {
+      serials = await lots.checkOutgoing(req.tenant_id, p, item.quantity, item.serials, await resolveWriteBranchId(req));
+    } catch (err) {
+      return res.status(err.status || 400).json({ success: false, message: err.message });
+    }
+    enrichedItems.push({ product_id: p._id, product_name: p.name, quantity: item.quantity, unit_price: p.price, total, ...(serials.length ? { serials } : {}) });
   }
 
   const reference = `POS-PAY-${Date.now()}`;

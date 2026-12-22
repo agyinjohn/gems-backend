@@ -7,7 +7,7 @@
  * Runs a few minutes after start and then every 6 hours; the flags make extra
  * runs harmless.
  */
-const { Invoice, Contract, Todo } = require('../models');
+const { Invoice, Contract, Todo, CompanyDocument, User } = require('../models');
 const { notify, money } = require('../services/staffNotifyService');
 
 const MS_DAY = 24 * 60 * 60 * 1000;
@@ -94,11 +94,35 @@ async function overdueTodos(now) {
   return late.length;
 }
 
+/** Licences, permits and certificates in the library that run out within 30 days. */
+async function expiringDocuments(now) {
+  const soon = await CompanyDocument.find({
+    expires_at: { $ne: null, $lte: new Date(now.getTime() + CONTRACT_WARN_DAYS * MS_DAY) },
+  }).select('+expiry_alerted_for tenant_id title folder expires_at created_by').lean();
+  let sent = 0;
+  for (const d of soon) {
+    if (d.expiry_alerted_for && +new Date(d.expiry_alerted_for) === +new Date(d.expires_at)) continue;
+    const days = Math.ceil((new Date(d.expires_at) - now) / MS_DAY);
+    const owners = await User.find({ tenant_id: d.tenant_id, role: 'business_owner', is_active: true }).select('_id').lean();
+    await notify('document_expiring', {
+      tenantId: d.tenant_id,
+      users: [...new Set([...owners.map((o) => String(o._id)), String(d.created_by)])],
+      title: days < 0 ? `${d.title} has expired` : `${d.title} expires ${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`}`,
+      message: `${days < 0 ? 'It ran out' : 'It runs out'} on ${day(d.expires_at)}. Renew it and upload the new copy.`,
+      link: `/documents?open=${d._id}`,
+    });
+    await CompanyDocument.updateOne({ _id: d._id }, { $set: { expiry_alerted_for: d.expires_at } });
+    sent += 1;
+  }
+  return sent;
+}
+
 async function runDueAlerts(now = new Date()) {
   const invoices = await overdueInvoices(now);
   const contracts = await endingContracts(now);
   const todos = await overdueTodos(now);
-  return { invoices, contracts, todos };
+  const documents = await expiringDocuments(now);
+  return { invoices, contracts, todos, documents };
 }
 
 const startDueAlerts = () => {

@@ -447,6 +447,13 @@ const productSchema = new Schema({
   stock_qty:           { type: Number, default: 0 },
   reserved_qty:        { type: Number, default: 0 },
   low_stock_threshold: { type: Number, default: 10 },
+  // Who it is normally bought from; set when a suggested order is made.
+  preferred_supplier_id: { type: Schema.Types.ObjectId, ref: 'Supplier', default: null },
+  // Kept by batch with an expiry date (food, drugs, cosmetics), and/or one by
+  // one by serial number (phones, appliances), with a warranty from the sale.
+  track_batches:   { type: Boolean, default: false },
+  track_serials:   { type: Boolean, default: false },
+  warranty_months: { type: Number, default: 0 },
   unit:                { type: String, default: 'piece' },
   images:              [String],
   // Values for the custom fields the item's category defines. The category
@@ -560,6 +567,9 @@ const stockMovementSchema = new Schema({
   // Stock-in context (purchase / adjustment)
   batch_number: { type: String, default: '' },
   supplier_name:{ type: String, default: '' },
+  // Which batches a sale or write-off took from, so a recall can be traced.
+  batches:      { type: [{ _id: false, batch_id: Schema.Types.ObjectId, batch_number: String, expiry_date: Date, qty: Number }], default: undefined },
+  serials:      { type: [String], default: undefined },
   cost_price:   { type: Number, default: null },   // unit cost at time of receipt
   expiry_date:  { type: Date, default: null },
   purchase_order_id: { type: Schema.Types.ObjectId, ref: 'PurchaseOrder' },
@@ -625,6 +635,8 @@ const orderItemSchema = new Schema({
   unit_price:   { type: Number, required: true },
   total:        { type: Number, required: true },
   refunded_qty: { type: Number, default: 0 },
+  // Serial numbers of the units sold on this line, when the product has them.
+  serials:      { type: [String], default: undefined },
   // Snapshot of the catalog item type at the time of sale so fulfillment
   // logic knows whether to deduct stock without re-fetching the product.
   item_type:    { type: String, enum: ['product', 'service', 'bundle'], default: 'product' },
@@ -723,9 +735,18 @@ const orderSchema = new Schema({
   shift_id:         { type: Schema.Types.ObjectId, ref: 'PosShift' },
   items:            [orderItemSchema],
   created_by:       { type: Schema.Types.ObjectId, ref: 'User' },
+  // The till's own id for a sale, so a sale sent twice (a retry after a
+  // dropped connection, or an offline sale sent again) is recorded once.
+  client_sale_id:   String,
+  // Rung up with no connection and sent later. offline_note says what the
+  // till could not check at the time: stock it did not have, a price that
+  // had changed, a total that differed from what was charged.
+  sold_offline:     { type: Boolean, default: false },
+  offline_note:     { type: String, default: '' },
 }, { timestamps: true });
 orderSchema.index({ tenant_id: 1, order_number: 1 }, { unique: true });
 orderSchema.index({ track_token: 1 }, UNIQUE_WHEN_SET('track_token'));
+orderSchema.index({ tenant_id: 1, client_sale_id: 1 }, UNIQUE_WHEN_SET('client_sale_id'));
 // Lists, the dashboard, reports and the analysis all read orders newest first
 // within a window, often narrowed to a branch or to what has been paid.
 // _id settles ties so a page never repeats or skips an order.
@@ -1228,6 +1249,9 @@ const platformSettingsSchema = new Schema({
   // Platform identity
   platform_name:  { type: String, default: 'GEMS' },
   support_email:  { type: String, default: 'support@gthink.com' },
+  // Where the public website's texts go, and the number it shows for calls,
+  // texts and WhatsApp. Empty until set: the website then offers email only.
+  support_phone:  { type: String, default: '' },
   platform_logo:  { type: String, default: '' },
   // Payment gateway
   paystack_public_key:  { type: String, default: '' },
@@ -1461,6 +1485,7 @@ const invoiceSchema = new Schema({
   customer_id:    { type: Schema.Types.ObjectId, ref: 'Customer' },
   customer_name:  { type: String, required: true },
   customer_email: String,
+  customer_phone: String,
   issue_date:     { type: Date, default: Date.now },
   due_date:       { type: Date, required: true },
   lines:          [invoiceLineSchema],
@@ -1475,6 +1500,13 @@ const invoiceSchema = new Schema({
   notes:          String,
   order_id:       { type: Schema.Types.ObjectId, ref: 'Order' },
   project_id:     { type: Schema.Types.ObjectId, ref: 'Project' },
+  quote_id:       { type: Schema.Types.ObjectId, ref: 'Quote', default: null },   // the quote it was made from
+  recurring_id:   { type: Schema.Types.ObjectId, ref: 'RecurringInvoice', default: null },
+  // The customer's private link to see the invoice, made the first time it is shared.
+  public_token:   { type: String, default: undefined, select: false },
+  // Payment reminders to the customer: each scheduled step once ('before', 'after:7'), and any sent by hand.
+  reminders_paused: { type: Boolean, default: false },
+  reminder_log:   [{ _id: false, step: String, at: Date, channel: String, sent: Boolean, reason: String, by_name: String }],
   // Progress billing. Construction valuations are cumulative — the gross value
   // of work certified in this application, before the client's retention is
   // withheld. `total` is what is actually due, i.e. work_value less retention.
@@ -1489,6 +1521,8 @@ const invoiceSchema = new Schema({
 invoiceSchema.index({ tenant_id: 1, invoice_number: 1 }, { unique: true });
 invoiceSchema.index({ tenant_id: 1, status: 1, issue_date: -1 });
 invoiceSchema.index({ tenant_id: 1, project_id: 1 });
+invoiceSchema.index({ public_token: 1 }, { unique: true, partialFilterExpression: { public_token: { $type: 'string' } } });
+invoiceSchema.index({ tenant_id: 1, customer_id: 1, issue_date: 1 });
 // The overdue reminder looks across every business at once.
 invoiceSchema.index({ status: 1, due_date: 1 });
 
@@ -2578,3 +2612,7 @@ otpVerificationSchema.index({ email: 1 }, { unique: true, sparse: true });
 const OtpVerification = mongoose.model('OtpVerification', otpVerificationSchema);
 
 Object.assign(module.exports, { OtpVerification });
+
+// The company workspace (notices, staff chat, calendar, documents) lives in its own file.
+const { withJson: _withJson, ...workspaceModels } = require('./workspace');
+Object.assign(module.exports, workspaceModels);

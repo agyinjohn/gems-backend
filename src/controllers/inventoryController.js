@@ -1,4 +1,5 @@
-const { Category, Product, StockMovement } = require('../models');
+const { Category, Product, StockMovement, StockSerial } = require('../models');
+const lots = require('../services/lotService');
 const serviceTypes = require('../config/serviceTypes');
 const audit = require('../utils/audit');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -164,6 +165,16 @@ const cleanHighlights = (value) => {
 
 const { uniqueSlug } = require('../utils/slug');
 
+/** Batch, serial and warranty settings, for products only. `partial`: only what was sent. */
+function trackingFields(body, notStocked, partial = false) {
+  const out = {};
+  const want = (k) => !partial || body[k] !== undefined;
+  if (want('track_batches')) out.track_batches = !notStocked && !!body.track_batches;
+  if (want('track_serials')) out.track_serials = !notStocked && !!body.track_serials;
+  if (want('warranty_months')) out.warranty_months = Math.max(0, Math.min(240, parseInt(body.warranty_months, 10) || 0));
+  return out;
+}
+
 const createProduct = async (req, res) => {
   const {
     name, sku, barcode, description, category_id, price, cost_price,
@@ -239,6 +250,7 @@ const createProduct = async (req, res) => {
     // navy small, silently.
     variants:            isService || isBundle ? [] : variants.buildVariants(option_values),
     bundle_items:        isBundle ? (Array.isArray(bundle_items) ? bundle_items : []) : [],
+    ...trackingFields(req.body, isService || isBundle),
     created_by:          req.user._id,
   });
 
@@ -254,6 +266,8 @@ const createProduct = async (req, res) => {
       notes:      'Initial stock',
       created_by: req.user._id,
     });
+    const opening = lots.batchFieldsOrNull(req.body);
+    if (opening) await lots.receive({ tenantId: req.tenant_id, productId: product._id, branchId, qty: Number(stock_qty), batch: opening, cost: Number(cost_price) || null, reference: 'Initial stock' });
   }
 
   await audit(req, 'CREATE_PRODUCT', 'inventory',
@@ -289,6 +303,7 @@ const updateProduct = async (req, res) => {
   if (is_active !== undefined)   update.is_active   = is_active;
   if (images !== undefined)      update.images      = normalizeImages(images);
   if (req.body.attributes !== undefined) update.attributes = req.body.attributes;
+  Object.assign(update, trackingFields(req.body, isService || isBundle, true));
 
   // Options, and the stock behind each combination.
   //
@@ -391,10 +406,24 @@ const adjustStock = async (req, res) => {
   const newQty = product.stock_qty + Number(quantity);
   if (newQty < 0) return res.status(400).json({ success: false, message: 'Insufficient stock.' });
   const branchId = product.branch_id || await resolveWriteBranchId(req);
-  await adjustBranchStock(Product, product._id, branchId, Number(quantity));
+  // Stock in may name its batch and serials; stock out of a serial-tracked
+  // product must say which units go.
+  const qtyNum = Number(quantity);
+  let batch = null; let serialsIn = []; let serialsOut = [];
+  try {
+    if (qtyNum > 0) {
+      batch = lots.batchFields(product, { batch_number, expiry_date });
+      serialsIn = await lots.checkIncoming(req.tenant_id, product, qtyNum, req.body.serials);
+    } else if (product.track_serials) {
+      serialsOut = await lots.checkOutgoing(req.tenant_id, product, -qtyNum, req.body.serials, null);
+    }
+  } catch (err) {
+    return res.status(err.status || 400).json({ success: false, message: err.message });
+  }
+  await adjustBranchStock(Product, product._id, branchId, qtyNum);
   const updated = await Product.findById(product._id);
   const movementType = Number(quantity) > 0 ? 'purchase' : 'adjustment';
-  await StockMovement.create({
+  const movement = await StockMovement.create({
     tenant_id:    req.tenant_id,
     branch_id:    branchId,
     product_id:   product._id,
@@ -407,7 +436,18 @@ const adjustStock = async (req, res) => {
     cost_price:   cost_price != null ? Number(cost_price) : null,
     expiry_date:  expiry_date ? new Date(expiry_date) : null,
     created_by:   req.user._id,
+    ...(serialsIn.length || serialsOut.length ? { serials: serialsIn.length ? serialsIn : serialsOut } : {}),
   });
+  if (qtyNum > 0) {
+    if (batch) await lots.receive({ tenantId: req.tenant_id, productId: product._id, branchId, qty: qtyNum, batch, cost: cost_price != null ? Number(cost_price) : null, supplierName: supplier_name || '', reference: 'Stock received' });
+    if (serialsIn.length) await lots.addIncoming({ tenantId: req.tenant_id, product, branchId, serials: serialsIn, cost: cost_price != null ? Number(cost_price) : null, reference: 'Stock received', byName: req.user.name });
+  } else if (qtyNum < 0) {
+    await lots.onSale(movement, branchId);
+    if (serialsOut.length) {
+      await StockSerial.updateMany({ tenant_id: req.tenant_id, product_id: product._id, serial: { $in: serialsOut }, status: 'in_stock' },
+        { $set: { status: 'written_off' }, $push: { history: { event: 'written_off', note: notes || 'Stock adjustment', by_name: req.user.name } } });
+    }
+  }
   await audit(req, 'ADJUST_STOCK', 'inventory', `${req.user.name} adjusted stock for "${product.name}" by ${quantity > 0 ? '+' : ''}${quantity}`, { product_id: product._id, quantity, new_qty: updated.stock_qty });
   res.json({ success: true, message: 'Stock adjusted.', data: { stock_qty: updated.stock_qty } });
 };

@@ -17,7 +17,7 @@ const PAGES_V2 = 'pages.v2';
 
 const RULES = [
   // ── Open to every signed-in user ─────────────────────────────────────────
-  { prefixes: ['/auth', '/tasks', '/todos', '/notifications', '/my-tenant', '/plan-prices', '/chat', '/marketplace', '/billing/status'], open: true },
+  { prefixes: ['/auth', '/tasks', '/todos', '/notifications', '/my-tenant', '/plan-prices', '/chat', '/marketplace', '/billing/status', '/announcements', '/staff-chat', '/calendar', '/documents'], open: true },
   // Pick-lists other screens need to render.
   { prefixes: ['/branches', '/departments', '/categories', '/locations'], openRead: true },
   { prefixes: ['/branches'], pages: ['/branches'], legacy: ['branches.manage'] },
@@ -32,11 +32,11 @@ const RULES = [
   { prefixes: ['/insights'], pages: ['/insights'], legacy: ['reports.view'] },
 
   // ── Stock ────────────────────────────────────────────────────────────────
-  { prefixes: ['/products', '/product-info', '/stock-movements', '/inventory', '/categories', '/locations', '/asset-categories', '/assets'],
+  { prefixes: ['/products', '/product-info', '/stock-movements', '/inventory', '/serials', '/categories', '/locations', '/asset-categories', '/assets'],
     pages: ['/inventory', '/assets', '/service-catalog'],
     readPages: ['/pos', '/orders', '/procurement', '/store-settings', '/projects', '/jobs', '/contracts', '/crm', '/service-requests'],
     legacy: ['inventory.view'], action: 'inventory.manage' },
-  { prefixes: ['/purchase-orders', '/suppliers'], pages: ['/procurement'], readPages: ['/inventory', '/accounting/*'], legacy: ['procurement.view'], action: 'procurement.manage' },
+  { prefixes: ['/purchase-orders', '/suppliers', '/reorder'], pages: ['/procurement'], readPages: ['/inventory', '/accounting/*'], legacy: ['procurement.view'], action: 'procurement.manage' },
 
   // ── Customers & work ─────────────────────────────────────────────────────
   { prefixes: ['/customers', '/leads', '/contact-history'], pages: ['/crm'],
@@ -46,13 +46,13 @@ const RULES = [
 
   // ── People ───────────────────────────────────────────────────────────────
   { prefixes: ['/payroll', '/loans'], pages: ['/hr/*'], legacy: ['hr.view'], action: 'hr.payroll' },
-  { prefixes: ['/employees', '/appraisals', '/leave-types', '/leave-requests', '/holidays', '/attendance', '/hr'],
+  { prefixes: ['/employees', '/appraisals', '/leave-types', '/leave-requests', '/holidays', '/attendance', '/hr', '/rota'],
     pages: ['/hr/*'], readPages: ['/projects'], legacy: ['hr.view'], action: 'hr.manage' },
   { prefixes: ['/ess'], pages: ['/ess'], legacy: ['ess.view'] },
 
   // ── Money ────────────────────────────────────────────────────────────────
-  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds', '/money'],
-    pages: ['/accounting/*', '/payment-logs', '/refunds', '/approvals'], readPages: ['/orders', '/projects', '/contracts'], legacy: ['accounting.view'], action: 'accounting.manage' },
+  { prefixes: ['/accounting', '/accounts', '/budgets', '/credit-notes', '/expenses', '/invoices', '/journal-entries', '/tax-rates', '/vendor-bills', '/payment-logs', '/refunds', '/money', '/quotes', '/receivables', '/recurring-invoices', '/petty-cash'],
+    pages: ['/accounting/*', '/payment-logs', '/refunds', '/approvals', '/quotes', '/receivables', '/petty-cash'], readPages: ['/orders', '/projects', '/contracts'], legacy: ['accounting.view'], action: 'accounting.manage' },
   { prefixes: ['/payouts', '/payout-methods', '/paystack'], pages: ['/payouts'] },
 
   // ── Settings ─────────────────────────────────────────────────────────────

@@ -96,18 +96,25 @@ async function createPurchaseOrder(tenantId, userId, branchId, body) {
   const { supplier_id, expected_date, notes, items } = body;
   if (!supplier_id || !items?.length) throw httpError('supplier_id and items required.');
   const { enriched, total_cost } = await enrichPoItems(tenantId, items);
-  return PurchaseOrder.create({
-    tenant_id: tenantId,
-    branch_id: branchId || null,
-    po_number: `PO-${Date.now()}`,
-    supplier_id,
-    total_cost,
-    items: enriched,
-    notes,
-    expected_date: expected_date || null,
-    created_by: userId,
-    status: 'draft',
-  });
+  // Numbered by the clock; two made in the same millisecond take the next one.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await PurchaseOrder.create({
+        tenant_id: tenantId,
+        branch_id: branchId || null,
+        po_number: `PO-${Date.now() + attempt}`,
+        supplier_id,
+        total_cost,
+        items: enriched,
+        notes,
+        expected_date: expected_date || null,
+        created_by: userId,
+        status: 'draft',
+      });
+    } catch (err) {
+      if (err.code !== 11000 || attempt >= 5) throw err;
+    }
+  }
 }
 
 async function updatePurchaseOrder(tenantId, id, body) {
@@ -186,6 +193,23 @@ async function receiveGoods(tenantId, userId, id, items) {
   let receivedTotal = 0;
   let receivedAny = false;
 
+  // Check every line's batch and serial numbers before receiving any of them.
+  const lots = require('./lotService');
+  const prepared = new Map();
+  for (const item of items || []) {
+    const qty = parseInt(item.receive_qty, 10) || 0;
+    if (qty <= 0) continue;
+    const line = po.items.find((i) => String(i._id) === String(item._id || item.id));
+    if (!line) continue;
+    const product = await Product.findOne({ _id: line.product_id, tenant_id: tenantId });
+    if (!product) continue;
+    prepared.set(item, {
+      batch: lots.batchFields(product, item),
+      serials: await lots.checkIncoming(tenantId, product, qty, item.serials),
+      product,
+    });
+  }
+
   for (const item of items || []) {
     const qty = parseInt(item.receive_qty, 10) || 0;
     if (qty <= 0) continue;
@@ -227,6 +251,13 @@ async function receiveGoods(tenantId, userId, id, items) {
       notes:             `Received against PO ${po.po_number}`,
       created_by:        userId,
     });
+    const prep = prepared.get(item);
+    if (prep?.batch) {
+      await lots.receive({ tenantId, productId: line.product_id, branchId: po.branch_id || null, qty, batch: prep.batch, cost: line.unit_cost || null, supplierName: po.supplier_id?.name || '', reference: po.po_number });
+    }
+    if (prep?.serials.length) {
+      await lots.addIncoming({ tenantId, product: prep.product, branchId: po.branch_id || null, serials: prep.serials, cost: line.unit_cost || null, reference: po.po_number });
+    }
   }
 
   if (!receivedAny) throw httpError('Enter at least one quantity to receive.');

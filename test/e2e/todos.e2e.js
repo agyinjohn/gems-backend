@@ -15,7 +15,7 @@ const ROOT = path.join(__dirname, '../..');
 const BASE_URI = process.env.E2E_MONGO_URI || 'mongodb://127.0.0.1:27018/?directConnection=true';
 const DB = `gems_e2e_todos_${Date.now()}`;
 const MONGO_URI = BASE_URI.replace(/\/(\?|$)/, `/${DB}$1`);
-const PORT = 6000 + Math.floor(Math.random() * 90);
+const PORT = 6001 + Math.floor(Math.random() * 89); // fetch refuses 6000
 const API = `http://127.0.0.1:${PORT}/api`;
 const PASSWORD = require('./throwawayLogin')();
 const DAY = 86400000;

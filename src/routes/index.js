@@ -18,6 +18,7 @@ const { StoreBanner } = require('../models');
 const orders = require('../controllers/ordersController');
 const { deductItemStock } = require('../controllers/ordersController');
 const { availableQty } = require('../services/stockService');
+const lots = require('../services/lotService');
 const { isShopItem } = require('../services/offeringService');
 const variantService = require('../services/variantService');
 const productReviews = require('../controllers/reviewController');
@@ -76,7 +77,7 @@ const { adjustBranchStock, setBranchStock, branchQty } = require('../utils/branc
 const pos = require('../controllers/posController');
 const storeCustomer = require('../controllers/storeCustomerController');
 const { validateCoupon } = require('../services/couponService');
-const { completePosSale, getOpenShift, requireOpenShift, recordShiftRefund } = require('../services/posService');
+const { completePosSale, syncOfflineSale, readClientSaleId, getOpenShift, requireOpenShift, recordShiftRefund } = require('../services/posService');
 const accountingRouter = require('./accounting');
 const { searchPattern } = require('../utils/searchPattern');
 const reportsRouter = require('./reports');
@@ -95,6 +96,10 @@ router.post('/auth/login', limits.login, auth.login);
 router.post('/auth/2fa/verify', limits.login, auth.verifyTwoFactor);
 router.post('/auth/2fa/resend', limits.twoFactorCode, auth.resendTwoFactor);
 router.get('/auth/login-config', auth.getLoginConfig);
+// The public website's contact details and contact form; see siteContactController.
+const siteContact = require('../controllers/siteContactController');
+router.get('/site/contact-info', siteContact.getContactInfo);
+router.post('/site/contact', limits.siteContact, siteContact.sendContactMessage);
 router.get('/auth/me', authenticate, auth.getMe);
 router.post('/auth/change-password', authenticate, limits.resetPassword, auth.changePassword);
 router.post('/auth/forgot-password', limits.forgotPassword, auth.forgotPassword);
@@ -226,18 +231,32 @@ router.put('/platform/settings', authenticate, platformAdminOnly, async (req, re
   const { PlatformSettings } = require('../models');
   const {
     trial_days, grace_days, plans, currency, auto_renew_default,
-    platform_name, support_email, platform_logo,
+    platform_name, support_email, support_phone, platform_logo,
     paystack_public_key, paystack_secret_key, paystack_webhook_url,
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days,
     audit_retention_days, feature_flags, marketplace_commission_pct,
     sms_bundles, sms_sender_id, mnotify_api_key, gthink_api_key, show_demo_accounts,
   } = req.body;
+  // The website sends visitors' messages to these, so a slip here would lose
+  // them silently. Checked before anything is saved.
+  if (support_email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(support_email).trim())) {
+    return res.status(400).json({ success: false, message: 'The support email does not look like an email address.' });
+  }
+  let supportPhone;
+  if (support_phone !== undefined) {
+    const raw = String(support_phone || '').trim();
+    supportPhone = raw ? require('../services/smsService').normalisePhone(raw) : '';
+    if (raw && !/^\+\d{9,15}$/.test(supportPhone || '')) {
+      return res.status(400).json({ success: false, message: 'The support phone should be a full number, like 024 155 0366 or +233 24 155 0366.' });
+    }
+  }
   let settings = await PlatformSettings.findOne();
   if (!settings) settings = new PlatformSettings();
+  if (supportPhone !== undefined) settings.support_phone = supportPhone;
   const fields = {
     trial_days, grace_days, currency, auto_renew_default,
-    platform_name, support_email, platform_logo,
+    platform_name, support_email: support_email === undefined ? undefined : String(support_email).trim().toLowerCase(), platform_logo,
     paystack_public_key, paystack_webhook_url,
     paystack_virtual_terminal_code, paystack_terminal_whatsapp,
     trial_warning_days, expiry_alert_days, audit_retention_days,
@@ -380,33 +399,23 @@ router.post('/products/:id/adjust-stock', authenticate, requireTenant, authorize
 router.get('/products/:id/movements', authenticate, requireTenant, inventory.getStockMovements);
 router.get('/stock-movements', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant'), inventory.getAllStockMovements);
 
+// Batches still holding stock that expire within `days` (or have expired), as
+// the inventory page's expiry list has always read it.
 router.get('/inventory/expiry', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant'), async (req, res) => {
   const days = parseInt(req.query.days) || 30;
-  const now = new Date();
-  const cutoff = new Date(now.getTime() + days * 86400000);
-  const movements = await StockMovement.find({
-    tenant_id: req.tenant_id,
-    expiry_date: { $ne: null, $lte: cutoff },
-    quantity: { $gt: 0 },
-  }).populate('product_id', 'name sku unit').sort({ expiry_date: 1 });
-  const data = movements
-    .filter(m => m.product_id)
-    .map(m => {
-      const daysLeft = Math.ceil((new Date(m.expiry_date).getTime() - now.getTime()) / 86400000);
-      return {
-        id: m._id,
-        product_name: m.product_id?.name,
-        sku: m.product_id?.sku,
-        unit: m.product_id?.unit,
-        batch_number: m.batch_number,
-        quantity: m.quantity,
-        expiry_date: m.expiry_date,
-        days_left: daysLeft,
-        status: daysLeft <= 0 ? 'expired' : daysLeft <= 7 ? 'critical' : daysLeft <= 30 ? 'warning' : 'ok',
-      };
-    });
-  res.json({ success: true, data });
+  const rows = await lots.listBatches(req.tenant_id, { within: days, branchId: req.user.branch_id && !['business_owner','accountant'].includes(req.user.role) ? req.user.branch_id : null });
+  res.json({ success: true, data: rows.map((b) => ({ ...b, quantity: b.remaining_qty })) });
 });
+
+const lotCtl = require('../controllers/lotController');
+const stockKeepers = authorize('business_owner','branch_manager','warehouse_staff','accountant');
+router.get('/inventory/batches', authenticate, requireTenant, stockKeepers, lotCtl.listBatches);
+router.get('/inventory/batches/:id/trace', authenticate, requireTenant, stockKeepers, lotCtl.traceBatch);
+router.post('/inventory/batches/:id/write-off', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.writeOff);
+router.get('/serials', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.listSerials);
+router.get('/serials/lookup', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.lookup);
+router.post('/serials/:id/events', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','sales_staff'), lotCtl.addEvent);
+router.post('/orders/:id/serials', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','sales_staff'), lotCtl.assignToOrder);
 
 router.get('/inventory/transfers', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), async (req, res) => {
   const { from, to, limit = 100 } = req.query;
@@ -459,7 +468,7 @@ router.post('/inventory/transfer', authenticate, requireTenant, authorize('busin
 
   // Deduct from source branch
   await adjustBranchStock(Product, source._id, fromBranch._id, -qty);
-  await StockMovement.create({
+  const outMove = await StockMovement.create({
     tenant_id:  req.tenant_id,
     branch_id:  fromBranch._id,
     product_id: source._id,
@@ -470,6 +479,12 @@ router.post('/inventory/transfer', authenticate, requireTenant, authorize('busin
     notes:      `Transfer out to ${toBranch.name}${notes ? ` — ${notes}` : ''}`,
     created_by: req.user._id,
   });
+
+  // The batches go with the stock, soonest expiry first.
+  const carried = await lots.onSale(outMove, fromBranch._id);
+  for (const b of carried) {
+    await lots.receive({ tenantId: req.tenant_id, productId: source._id, branchId: toBranch._id, qty: b.qty, batch: { batch_number: b.batch_number, expiry_date: b.expiry_date }, reference: ref });
+  }
 
   // Add to destination branch
   await adjustBranchStock(Product, source._id, toBranch._id, qty);
@@ -613,10 +628,24 @@ router.post('/pos/sale', authenticate, requireTenant, requireFeature('pos'), pos
       customer_phone,
       shift_id: shift._id,
       amount_tendered,
+      clientSaleId: readClientSaleId(req.body.client_sale_id),
     });
-    res.status(201).json({ success: true, data: { ...result.order.toJSON(), amount_tendered: result.amount_tendered, change: result.change } });
+    res.status(result.duplicate ? 200 : 201).json({ success: true, duplicate: !!result.duplicate, data: { ...result.order.toJSON(), amount_tendered: result.amount_tendered, change: result.change } });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message || 'Sale failed.' });
+  }
+});
+
+// A cash sale the till made while offline, sent now the connection is back.
+router.post('/pos/offline-sales', authenticate, requireTenant, requireFeature('pos'), posSellers, async (req, res) => {
+  try {
+    const result = await syncOfflineSale({ tenantId: req.tenant_id, user: req.user, branchId: await resolveWriteBranchId(req), body: req.body });
+    res.status(result.duplicate ? 200 : 201).json({
+      success: true, duplicate: !!result.duplicate, notes: result.notes,
+      data: { id: String(result.order._id), order_number: result.order.order_number, total: result.order.total },
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message || 'The sale could not be recorded.' });
   }
 });
 
@@ -677,6 +706,9 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
     refundedItems.push({ product_id: p._id, product_name: orderItem.product_name, quantity: qty, amount: lineTotal });
 
     await adjustBranchStock(Product, p._id, order.branch_id, qty);
+    // Back into the batches it came from, and the units back on the shelf.
+    const backTo = await lots.onReturn({ tenantId: req.tenant_id, orderId: order._id, productId: p._id, qty });
+    const unitsBack = await lots.markReturned({ tenantId: req.tenant_id, productId: p._id, orderId: order._id, qty, serials: line.serials, ref: `REF-${order.order_number}`, byName: req.user.name });
     await StockMovement.create({
       tenant_id: req.tenant_id,
       branch_id: order.branch_id || null,
@@ -686,6 +718,8 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
       reference: `REF-${order.order_number}`,
       notes: reason || 'POS refund',
       created_by: req.user._id,
+      ...(backTo.length ? { batches: backTo } : {}),
+      ...(unitsBack.length ? { serials: unitsBack } : {}),
     });
   }
 
@@ -1506,6 +1540,13 @@ router.get('/ess/me', authenticate, async (req, res) => {
     },
   });
 });
+// Shifts, training, conduct records and checklist steps for the signed-in employee.
+const people = require('../controllers/peopleController');
+router.get('/ess/people', authenticate, async (req, res) => people.mine(req, res, await resolveEssEmployee(req)));
+router.post('/ess/conduct/:id/acknowledge', authenticate, async (req, res) => people.acknowledgeConduct(req, res, await resolveEssEmployee(req)));
+router.patch('/ess/checklists/:id/items/:itemId', authenticate, async (req, res) => people.tickMine(req, res, await resolveEssEmployee(req)));
+router.get('/ess/training/:id/certificate', authenticate, requireTenant, people.trainingCertificate);
+
 router.get('/ess/leave-requests', authenticate, async (req, res) => {
   const employee = await resolveEssEmployee(req);
   if (!employee) return res.json({ success: true, data: [] });
@@ -2114,6 +2155,9 @@ router.use(reportsRouter);
 // All accounting routes live in routes/accounting.js
 // This is the standalone boundary â€” this router can be extracted independently
 router.use('/', accountingRouter);
+
+// The company's workspace: data export, staff communication, calendar, documents.
+router.use(require('./workspace'));
 
 // STORAGE LOCATIONS
 const assets = require('../controllers/assetController');

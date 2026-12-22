@@ -63,6 +63,30 @@ module.exports = {
   storeAuth: make({ windowMs: 15 * MIN, max: 15, key: byEmail, skipSuccessfulRequests: true,
     message: 'Too many attempts. Please wait a few minutes and try again.' }),
 
+  // The public website's contact form: enough for a real person, not a flood.
+  // A whole-business export reads every table; a few a day is plenty.
+  companyExport: make({ windowMs: HOUR, max: 5, key: (req) => `export|${req.user?._id || ip(req)}`,
+    message: 'Several exports were made in the last hour. Please wait a while before the next.' }),
+
+  // Uploads to the documents library.
+  documentUpload: make({ windowMs: HOUR, max: 60, key: (req) => `docs|${req.user?._id || ip(req)}`,
+    message: 'Many documents were uploaded in the last hour. Please wait a little before adding more.' }),
+
+  // Checking and running spreadsheet imports, per person.
+  importRows: make({ windowMs: HOUR, max: 120, key: (req) => `imports|${req.user?._id || ip(req)}`,
+    message: 'Too many imports in an hour. Please wait a little.' }),
+
+  // A customer's quote link: reading and answering it, by address.
+  quoteLink: make({ windowMs: HOUR, max: 120, key: ip,
+    message: 'Too many requests. Please wait a little and try again.' }),
+
+  siteContact: make({ windowMs: HOUR, max: 5, key: ip,
+    message: 'You have sent several messages already. Please wait a while, or call or WhatsApp us.' }),
+
+  // Job applications from the public careers page, by address.
+  careersApply: make({ windowMs: HOUR, max: 5, key: ip,
+    message: 'Several applications were sent from this connection in the last hour. Please try again later.' }),
+
   // Anonymous submissions with files.
   publicSubmit: make({ windowMs: HOUR, max: 20, key: ip,
     message: 'Too many submissions from this connection. Please try again later.' }),

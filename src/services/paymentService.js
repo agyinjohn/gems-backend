@@ -279,8 +279,9 @@ async function fulfillStorefrontOrders({ reference, orderIds }) {
               );
             }
             await adjustBranchStock(Product, comp.product_id, order.branch_id, -needed);
-            await StockMovement.create({
+            const movement = await StockMovement.create({
               tenant_id:  order.tenant_id,
+              branch_id:  order.branch_id || null,
               product_id: comp.product_id,
               type:       'sale',
               quantity:   -needed,
@@ -289,12 +290,14 @@ async function fulfillStorefrontOrders({ reference, orderIds }) {
               order_id:   order._id,
               notes:      `Bundle: ${bundle.name}`,
             });
+            await require('./lotService').onSale(movement, order.branch_id || null);
           }
         }
       } else if (item.item_type !== 'service') {
         await adjustBranchStock(Product, item.product_id, order.branch_id, -item.quantity);
-        await StockMovement.create({
+        const movement = await StockMovement.create({
           tenant_id:  order.tenant_id,
+          branch_id:  order.branch_id || null,
           product_id: item.product_id,
           type:       'sale',
           quantity:   -item.quantity,
@@ -302,6 +305,7 @@ async function fulfillStorefrontOrders({ reference, orderIds }) {
           source:     'storefront',
           order_id:   order._id,
         });
+        await require('./lotService').onSale(movement, order.branch_id || null);
       }
     }
 

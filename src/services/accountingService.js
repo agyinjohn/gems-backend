@@ -341,6 +341,10 @@ async function voidJournalEntry(entryId, tenantId, voidedBy, reason) {
   const total_debit = round2(resolvedLines.reduce((s, l) => s + l.debit, 0));
   const total_credit = round2(resolvedLines.reduce((s, l) => s + l.credit, 0));
 
+  // The reversal is kept so the journal shows when and why the entry was
+  // undone. It is stored as voided too: every balance and report already
+  // leaves the voided original out, and counting the reversal as well would
+  // undo the entry twice.
   return JournalEntry.create({
     tenant_id: tenantId,
     reference: `VOID-${entry.reference}`,
@@ -352,7 +356,10 @@ async function voidJournalEntry(entryId, tenantId, voidedBy, reason) {
     source: 'manual',
     source_id: entry._id,
     created_by: voidedBy,
-    status: 'posted',
+    status: 'voided',
+    voided_by: voidedBy,
+    voided_at: new Date(),
+    void_reason: 'Record of a reversal. The entry it reverses is voided and left out of the books.',
   });
 }
 
@@ -405,11 +412,11 @@ async function postSalePaymentEntry({ tenantId, amount, reference, date, sourceI
   });
 }
 
-async function postExpenseEntry({ tenantId, amount, accountCode = '5200', reference, date, sourceId, createdBy, taxAmount = 0 }) {
+async function postExpenseEntry({ tenantId, amount, accountCode = '5200', reference, date, sourceId, createdBy, taxAmount = 0, paidFrom = '1001' }) {
   const net = round2(amount - taxAmount);
   const lines = [
     { accountCode, debit: net, credit: 0, description: `Expense ${reference}` },
-    { accountCode: '1001', debit: 0, credit: amount, description: `Cash paid ${reference}` },
+    { accountCode: paidFrom, debit: 0, credit: amount, description: `Cash paid ${reference}` },
   ];
   if (taxAmount > 0) {
     lines.splice(1, 0, { accountCode: '1135', debit: taxAmount, credit: 0, description: `VAT input ${reference}` });

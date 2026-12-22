@@ -68,6 +68,9 @@ const sendMessage = async (req, res) => {
 
   // Update conversation last_message_at + unread count for the other side
   const update = { last_message_at: new Date() };
+  // A client writing in a chat support marked resolved reopens it, so the
+  // message lands in the admin's open list instead of going unseen.
+  if (senderRole === 'tenant' && conv.status !== 'open') update.status = 'open';
   if (senderRole === 'tenant') update.$inc = { unread_admin: 1 };
   else update.$inc = { unread_tenant: 1 };
   await ChatConversation.findByIdAndUpdate(conv._id, update);

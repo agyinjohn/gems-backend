@@ -65,5 +65,29 @@ const serviceUpload = multer({
   },
 });
 
+/**
+ * A file for the company documents library: office documents, PDFs, images
+ * and plain text or CSV, up to 20 MB. Nothing a browser would run.
+ */
+const LIBRARY_TYPES = [
+  ...ACCEPTED_TYPES,
+  'image/gif', 'text/plain', 'text/csv', 'application/rtf',
+  'application/vnd.oasis.opendocument.text', 'application/vnd.oasis.opendocument.spreadsheet', 'application/vnd.oasis.opendocument.presentation',
+];
+const libraryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (LIBRARY_TYPES.includes(file.mimetype)) return cb(null, true);
+    cb(Object.assign(new Error('That kind of file cannot go in the library. Use a PDF, Word, Excel, PowerPoint, image or text file.'), { status: 400 }));
+  },
+});
+/** The library's single-file upload, with its own messages for what goes wrong. */
+const libraryFile = (req, res, next) => libraryUpload.single('file')(req, res, (err) => {
+  if (!err) return next();
+  const message = err.code === 'LIMIT_FILE_SIZE' ? 'A document can be at most 20 MB.' : err.message;
+  res.status(400).json({ success: false, message });
+});
+
 module.exports = {
-  reportUpload, imageUpload, hrDocUpload, serviceUpload, MAX_FILES };
+  libraryFile, reportUpload, imageUpload, hrDocUpload, serviceUpload, MAX_FILES };

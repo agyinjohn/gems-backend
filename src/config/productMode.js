@@ -7,6 +7,9 @@ const VALID_MODES = ['full', 'pos', 'storefront', 'accounting'];
 const MODE = (process.env.PRODUCT_MODE || 'full').toLowerCase();
 
 const PUBLIC_PREFIXES = [
+  '/site/',
+  '/quote-link/',
+  '/invoice-link/',
   '/auth/',
   '/auth/login',
   '/auth/forgot-password',
@@ -17,27 +20,28 @@ const PUBLIC_PREFIXES = [
   '/storefront/',
   '/webhooks/',
   '/product-info',
+  '/careers/',
 ];
 
 const ALLOWED_BY_MODE = {
   pos: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
-    '/pos/', '/products', '/categories', '/orders', '/payment-logs',
+    '/pos/', '/products', '/serials', '/inventory/batches', '/inventory/expiry', '/categories', '/orders', '/payment-logs',
     '/reports/', '/branches', '/users', '/roles', '/dashboard', '/audit-logs',
-    '/chat/',
+    '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents', '/imports',
   ],
   storefront: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
-    '/storefront/', '/products', '/categories', '/orders',
+    '/storefront/', '/products', '/serials', '/inventory/batches', '/inventory/expiry', '/categories', '/orders',
     '/coupons', '/branches', '/users', '/roles', '/dashboard', '/audit-logs',
-    '/chat/',
+    '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents', '/imports',
   ],
   accounting: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
     '/accounts', '/expenses', '/journal-entries', '/accounting/',
-    '/invoices', '/credit-notes', '/tax-rates', '/budgets',
+    '/invoices', '/quotes', '/receivables', '/recurring-invoices', '/petty-cash', '/credit-notes', '/tax-rates', '/budgets',
     '/payment-logs', '/users', '/roles', '/dashboard', '/audit-logs',
-    '/approvals', '/reports/', '/chat/',
+    '/approvals', '/reports/', '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents', '/imports',
   ],
 };
 
