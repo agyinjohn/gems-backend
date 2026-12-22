@@ -341,6 +341,10 @@ async function voidJournalEntry(entryId, tenantId, voidedBy, reason) {
   const total_debit = round2(resolvedLines.reduce((s, l) => s + l.debit, 0));
   const total_credit = round2(resolvedLines.reduce((s, l) => s + l.credit, 0));
 
+  // The reversal is kept so the journal shows when and why the entry was
+  // undone. It is stored as voided too: every balance and report already
+  // leaves the voided original out, and counting the reversal as well would
+  // undo the entry twice.
   return JournalEntry.create({
     tenant_id: tenantId,
     reference: `VOID-${entry.reference}`,
@@ -352,7 +356,10 @@ async function voidJournalEntry(entryId, tenantId, voidedBy, reason) {
     source: 'manual',
     source_id: entry._id,
     created_by: voidedBy,
-    status: 'posted',
+    status: 'voided',
+    voided_by: voidedBy,
+    voided_at: new Date(),
+    void_reason: 'Record of a reversal. The entry it reverses is voided and left out of the books.',
   });
 }
 

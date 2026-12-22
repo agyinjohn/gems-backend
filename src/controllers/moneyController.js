@@ -300,7 +300,10 @@ exports.listExpenses = async (req, res) => {
   const bf = req.branchFilter || {};
   const approver = isApprover(req.user);
   const mineOnly = approver ? {} : { created_by: req.user._id };
-  const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999Z`) : new Date();
+  // Up to the end of today: a date picked on the form is stored at midday, so
+  // "now" would hide this morning's expenses until noon.
+  const endOfToday = new Date(); endOfToday.setUTCHours(23, 59, 59, 999);
+  const to = req.query.to ? new Date(`${req.query.to}T23:59:59.999Z`) : endOfToday;
   const from = req.query.from ? new Date(`${req.query.from}T00:00:00Z`) : new Date(+to - 30 * 86400000);
   if (Number.isNaN(+from) || Number.isNaN(+to)) return bad(res, 'Dates are not valid.');
 
