@@ -1031,6 +1031,13 @@ router.delete('/contracts/:id/signatories/:signatoryId',                authenti
 
 // ── PROJECTS ──────────────────────────────────────────────────────────────────
 router.get('/projects/types',              authenticate, requireTenant, requireFeature('projects'), projects.listTypes);
+// Across projects: who is loaded when, every project's health, and templates.
+const portfolioCtl = require('../controllers/portfolioController');
+router.get('/projects/workload',           authenticate, requireTenant, requireFeature('projects'), portfolioCtl.workloadView);
+router.get('/projects/portfolio',          authenticate, requireTenant, requireFeature('projects'), portfolioCtl.portfolio);
+router.get('/project-templates',           authenticate, requireTenant, requireFeature('projects'), projectManagers, portfolioCtl.listTemplates);
+router.post('/project-templates',          authenticate, requireTenant, requireFeature('projects'), projectManagers, portfolioCtl.saveTemplate);
+router.delete('/project-templates/:templateId', authenticate, requireTenant, requireFeature('projects'), projectManagers, portfolioCtl.removeTemplate);
 router.get('/projects',                    authenticate, requireTenant, requireFeature('projects'), projects.list);
 // The caller's own project work, across projects (My Tasks).
 router.get('/project-tasks/mine',           authenticate, requireTenant, requireFeature('projects'), projects.myTasks);
@@ -1081,6 +1088,10 @@ router.get('/projects/:id/billing',          authenticate, requireTenant, requir
 router.post('/projects/:id/invoices',        authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.createProgressInvoice);
 const delivery = require('../controllers/deliveryController');
 const pj = [authenticate, requireTenant, requireFeature('projects')];
+router.get('/projects/:id/risks', ...pj, portfolioCtl.listRisks);
+router.post('/projects/:id/risks', ...pj, portfolioCtl.createRisk);
+router.put('/projects/:id/risks/:riskId', ...pj, portfolioCtl.updateRisk);
+router.delete('/projects/:id/risks/:riskId', ...pj, portfolioCtl.removeRisk);
 router.get('/projects/:id/delivery', ...pj, delivery.overview);
 router.post('/projects/:id/sprints', ...pj, delivery.createSprint);
 router.put('/projects/:id/sprints/:sprintId', ...pj, delivery.updateSprint);

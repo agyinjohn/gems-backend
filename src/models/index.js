@@ -2022,6 +2022,57 @@ const projectReleaseSchema = new Schema({
 }, { timestamps: true });
 projectReleaseSchema.index({ tenant_id: 1, project_id: 1, name: 1 }, { unique: true });
 
+// Risks (what might go wrong) and issues (what has gone wrong) on a project,
+// each with someone who owns it and what is being done about it.
+const projectRiskSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  number:      { type: Number, required: true },          // R-1, I-2… per project
+  kind:        { type: String, enum: ['risk', 'issue'], default: 'risk' },
+  title:       { type: String, required: true, maxlength: 200 },
+  description: { type: String, maxlength: 4000, default: '' },
+  // 1 (low) to 5 (high). An issue has already happened, so only impact.
+  likelihood:  { type: Number, min: 1, max: 5, default: 3 },
+  impact:      { type: Number, min: 1, max: 5, default: 3 },
+  // Likelihood x impact for a risk; impact x 5 for an issue. 1 to 25.
+  score:       { type: Number, default: 9 },
+  status:      { type: String, enum: ['open', 'mitigating', 'closed'], default: 'open' },
+  owner_id:    { type: Schema.Types.ObjectId, ref: 'Employee', default: null },
+  response:    { type: String, maxlength: 2000, default: '' },
+  due_date:    { type: Date, default: null },
+  closed_at:   Date,
+  closed_note: { type: String, maxlength: 1000, default: '' },
+  created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+projectRiskSchema.index({ tenant_id: 1, project_id: 1, status: 1, score: -1 });
+projectRiskSchema.index({ project_id: 1, number: 1 }, { unique: true });
+
+// A project's shape, kept to start new ones from: its stages and tasks, with
+// dates stored as days from the start so they land right on any start date.
+const projectTemplateSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  name:         { type: String, required: true, maxlength: 120 },
+  description:  { type: String, maxlength: 1000, default: '' },
+  project_type: { type: String, default: 'general' },
+  length_days:  { type: Number, default: null },
+  report_frequency: { type: String, default: 'weekly' },
+  milestones: [{
+    _id: false, name: String, description: String, weight: Number, billable_amount: Number,
+    start_offset: Number, end_offset: Number,
+  }],
+  tasks: [{
+    _id: false, name: String, description: String, milestone_index: Number,
+    type: { type: String }, priority: String, weight: Number, estimate_hours: Number, story_points: Number,
+    labels: [String], checklist: [String], start_offset: Number, due_offset: Number,
+    depends_on: [Number],
+  }],
+  source_project_id: { type: Schema.Types.ObjectId, ref: 'Project' },
+  used_count:   { type: Number, default: 0 },
+  created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name: { type: String, default: '' },
+}, { timestamps: true });
+projectTemplateSchema.index({ tenant_id: 1, name: 1 }, { unique: true });
+
 // What happened on a task: comments, and changes to what matters (who has it,
 // its status, when it is due), so "who moved this and when" has an answer.
 const projectTaskActivitySchema = new Schema({
@@ -2640,7 +2691,7 @@ const allSchemas = [
   payoutMethodSchema, payoutSchema,
   smsPurchaseSchema, smsTemplateSchema, smsMessageSchema,
   emailTemplateSchema, emailMessageSchema,
-  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectSprintSchema, projectReleaseSchema, projectVariationSchema, projectTimeLogSchema,
+  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectSprintSchema, projectReleaseSchema, projectRiskSchema, projectTemplateSchema, projectVariationSchema, projectTimeLogSchema,
   projectDiarySchema, projectDocumentSchema, projectBaselineSchema, projectEotClaimSchema,
   projectMessageSchema, projectReportSchema, workTaskSchema,
   contractSchema, contractDocumentSchema, contractNoteSchema,
@@ -2728,6 +2779,8 @@ module.exports = {
   ProjectTimer:          mongoose.model('ProjectTimer', projectTimerSchema),
   ProjectSprint:         mongoose.model('ProjectSprint', projectSprintSchema),
   ProjectRelease:        mongoose.model('ProjectRelease', projectReleaseSchema),
+  ProjectRisk:           mongoose.model('ProjectRisk', projectRiskSchema),
+  ProjectTemplate:       mongoose.model('ProjectTemplate', projectTemplateSchema),
   ProjectVariation:      mongoose.model('ProjectVariation', projectVariationSchema),
   ProjectTimeLog:        mongoose.model('ProjectTimeLog', projectTimeLogSchema),
   ProjectDiary:          mongoose.model('ProjectDiary', projectDiarySchema),

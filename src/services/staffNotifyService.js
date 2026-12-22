@@ -94,6 +94,8 @@ const EVENTS = {
     label: 'Comment on a project task', hint: 'Someone mentioned you, or commented on a project task you have, gave or follow.', email: false },
   project_task_due:         { category: 'work', direct: true,
     label: 'Project task due', hint: 'A project task you have is due tomorrow, due today or overdue.', email: false },
+  project_risk_owned:       { category: 'work', direct: true,
+    label: 'A project risk or issue is yours', hint: 'You were made the owner of a risk or issue on a project.', email: false },
   timesheet_submitted:      { category: 'work', direct: true,
     label: 'Hours to approve', hint: 'Someone sent in hours on a project you lead.', email: false },
   timesheet_decided:        { category: 'work', direct: true,

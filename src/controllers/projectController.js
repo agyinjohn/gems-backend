@@ -1,6 +1,6 @@
 const {
   Project, ProjectMilestone, ProjectTask, ProjectVariation, ProjectTimeLog,
-  ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
+  ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectRisk, ProjectTemplate, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
   Customer, Employee, Expense, PurchaseOrder, Invoice, RecurringInvoice,
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -265,9 +265,15 @@ const create = async (req, res) => {
     name, description, customer_id, contract_value, currency, budget_lines,
     retention_pct, payment_terms_days, defects_liability_days,
     start_date, planned_end_date, manager_id, team, site_address, status, project_type,
-    report_frequency, advanced_tools,
+    report_frequency, advanced_tools, template_id,
   } = req.body;
   if (!name) return res.status(400).json({ success: false, message: 'A project name is required.' });
+  let template = null;
+  if (template_id) {
+    template = /^[a-f0-9]{24}$/i.test(String(template_id))
+      && await ProjectTemplate.findOne({ _id: template_id, tenant_id: req.tenant_id }).select('project_type report_frequency').lean();
+    if (!template) return res.status(404).json({ success: false, message: 'Template not found.' });
+  }
 
   let customerName = '';
   if (customer_id) {
@@ -280,7 +286,8 @@ const create = async (req, res) => {
     tenant_id: req.tenant_id,
     branch_id: await resolveWriteBranchId(req),
     code: await projectService.nextCode(req.tenant_id),
-    project_type: types.TYPE_KEYS.includes(project_type) ? project_type : types.DEFAULT_TYPE,
+    project_type: types.TYPE_KEYS.includes(project_type) ? project_type
+      : template && types.TYPE_KEYS.includes(template.project_type) ? template.project_type : types.DEFAULT_TYPE,
     name,
     description,
     customer_id: customer_id || null,
@@ -295,14 +302,20 @@ const create = async (req, res) => {
     planned_end_date: planned_end_date || null,
     manager_id: manager_id || null,
     team: Array.isArray(team) ? team : [],
-    report_frequency: ['weekly', 'biweekly', 'monthly', 'none'].includes(report_frequency) ? report_frequency : 'weekly',
+    report_frequency: ['weekly', 'biweekly', 'monthly', 'none'].includes(report_frequency) ? report_frequency : (template?.report_frequency || 'weekly'),
     advanced_tools: !!advanced_tools,
     site_address,
     status: status || 'draft',
     created_by: req.user._id,
   });
 
-  res.status(201).json({ success: true, data: project });
+  // Stages and tasks from a template, dated from the project's start.
+  let fromTemplate = null;
+  if (template) {
+    fromTemplate = await require('./portfolioController').applyTemplate(req, project, template._id);
+    if (fromTemplate?.planned_end_date) project.planned_end_date = fromTemplate.planned_end_date;
+  }
+  res.status(201).json({ success: true, data: { ...project.toJSON(), from_template: fromTemplate } });
   await audit(req, 'CREATE_PROJECT', 'projects', `${req.user.name} created project ${project.code} — ${project.name}`, { code: project.code, contract_value: project.contract_value });
 };
 
@@ -398,6 +411,7 @@ const remove = async (req, res) => {
     ProjectTaskActivity.deleteMany(filter),
     ProjectSprint.deleteMany(filter),
     ProjectRelease.deleteMany(filter),
+    ProjectRisk.deleteMany(filter),
     ProjectVariation.deleteMany(filter),
     ProjectTimeLog.deleteMany(filter),
     // Everything else the project owns. Left behind these become rows keyed to

@@ -18,7 +18,7 @@
     "db:fix-void-reversals": "node src/config/fixVoidReversals.js",
     "db:backfill-batches": "node src/config/backfillBatches.js",
     "test": "node --test test/*.test.js",
-    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/projectTasks.e2e.js && node test/e2e/timesheets.e2e.js && node test/e2e/delivery.e2e.js && node test/e2e/money.e2e.js && node test/e2e/reports.e2e.js && node test/e2e/cogs.e2e.js && node test/e2e/perf.e2e.js && node test/e2e/siteContact.e2e.js && node test/e2e/workspace.e2e.js",
+    "test:e2e": "node test/e2e/notifications.e2e.js && node test/e2e/insights.e2e.js && node test/e2e/todos.e2e.js && node test/e2e/projectTasks.e2e.js && node test/e2e/timesheets.e2e.js && node test/e2e/delivery.e2e.js && node test/e2e/portfolio.e2e.js && node test/e2e/money.e2e.js && node test/e2e/reports.e2e.js && node test/e2e/cogs.e2e.js && node test/e2e/perf.e2e.js && node test/e2e/siteContact.e2e.js && node test/e2e/workspace.e2e.js",
     "load:seed": "node test/load/seedBig.js",
     "load:time": "node test/load/timeEndpoints.js"
   },
