@@ -184,7 +184,7 @@ async function warnExpiring(now = new Date()) {
         ? `${expired.length} batch${expired.length === 1 ? ' has' : 'es have'} expired${list.length > expired.length ? `, ${list.length - expired.length} more expire within 30 days` : ''}`
         : `${list.length} batch${list.length === 1 ? '' : 'es'} expire within 30 days`,
       message: names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : ''),
-      link: '/inventory/batches',
+      link: '/batches',
     });
     await StockBatch.updateMany({ _id: { $in: list.map((b) => b._id) } }, { $set: { warned_at: now } });
   }

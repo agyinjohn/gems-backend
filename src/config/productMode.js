@@ -25,13 +25,13 @@ const PUBLIC_PREFIXES = [
 const ALLOWED_BY_MODE = {
   pos: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
-    '/pos/', '/products', '/serials', '/categories', '/orders', '/payment-logs',
+    '/pos/', '/products', '/serials', '/inventory/batches', '/inventory/expiry', '/categories', '/orders', '/payment-logs',
     '/reports/', '/branches', '/users', '/roles', '/dashboard', '/audit-logs',
     '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents', '/imports',
   ],
   storefront: [
     '/auth/', '/my-tenant', '/billing/', '/plan-prices',
-    '/storefront/', '/products', '/serials', '/categories', '/orders',
+    '/storefront/', '/products', '/serials', '/inventory/batches', '/inventory/expiry', '/categories', '/orders',
     '/coupons', '/branches', '/users', '/roles', '/dashboard', '/audit-logs',
     '/chat/', '/announcements', '/staff-chat/', '/calendar', '/documents', '/imports',
   ],
