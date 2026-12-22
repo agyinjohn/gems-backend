@@ -259,6 +259,47 @@ async function main() {
   ok('no reminders on a project on hold', res.projectTasks === 0);
   await M.Project.updateOne({ _id: P }, { $set: { status: 'active' } });
 
+  // ── dependencies ─────────────────────────────────────────────────────────
+  console.log('\n# Waiting for other tasks');
+  const D = (n) => ymd(now + n * DAY);
+  const mkTask = async (name, extra) => (await api('POST', `/projects/${P}/tasks`, tok.lead, { name, ...extra })).data;
+  const api1 = await mkTask('Build the API', { start_date: D(1), due_date: D(5) });
+  const ui = await mkTask('Wire the screens to the API', { start_date: D(6), due_date: D(8), depends_on: [api1.id] });
+  ok('a new task can wait for another', String(ui?.depends_on?.[0]) === api1.id, JSON.stringify(ui));
+  const qa = await mkTask('Test end to end', { start_date: D(9), due_date: D(10) });
+  r = await api('PUT', `/projects/${P}/tasks/${qa.id}`, tok.dev, { depends_on: [ui.id] });
+  ok('an existing task can be made to wait', r.status === 200 && r.knock_on.length === 0);
+  r = await api('GET', `/projects/${P}/tasks/${qa.id}`, tok.dev);
+  ok('the history names what it waits for', r.data.activity.some((a) => (a.changes || []).some((c) => c.field === 'waits_for' && c.to === 'Wire the screens to the API')));
+
+  r = await api('PUT', `/projects/${P}/tasks/${api1.id}`, tok.dev, { depends_on: [qa.id] });
+  ok('a circle is refused', r.status === 400 && /circle/.test(r.message), r.message);
+  r = await api('PUT', `/projects/${P}/tasks/${api1.id}`, tok.dev, { depends_on: [api1.id] });
+  ok('waiting for itself is refused', r.status === 400);
+  const elsewhere = await api('POST', '/projects', tok.owner, { name: 'Other job', status: 'active', manager_id: String(emp.lead._id) });
+  const foreign = (await api('POST', `/projects/${elsewhere.data.id}/tasks`, tok.lead, { name: 'Elsewhere' })).data;
+  r = await api('PUT', `/projects/${P}/tasks/${qa.id}`, tok.dev, { depends_on: [foreign.id] });
+  ok('a task on another project cannot be waited for', r.status === 400);
+
+  r = await api('PUT', `/projects/${P}/tasks/${api1.id}`, tok.dev, { due_date: D(7) });
+  ok('moving a task later reports what now clashes', r.knock_on.length === 1 && r.knock_on[0].task_name === 'Wire the screens to the API' && r.knock_on[0].days_short === 2, JSON.stringify(r.knock_on));
+  r = await api('GET', `/projects/${P}`, tok.dev);
+  ok('the project lists the clash too', r.data.dependency_issues.some((i) => i.task_id === ui.id));
+
+  r = await api('PUT', `/projects/${P}/tasks/${ui.id}`, tok.dev, { status: 'in_progress' });
+  ok('starting work whose turn has not come warns', r.status === 200 && /waits for Build the API/.test(r.warnings[0] || ''), JSON.stringify(r.warnings));
+
+  r = await api('POST', `/projects/${P}/tasks/${api1.id}/push-back-waiting`, tok.dev);
+  const moved = Object.fromEntries((r.data?.moved || []).map((m) => [m.name, m]));
+  ok('pushing back moves the waiting task, keeping its length', moved['Wire the screens to the API']?.start_date === D(8) && moved['Wire the screens to the API']?.due_date === D(10), JSON.stringify(r.data));
+  ok('and the task waiting on that one', moved['Test end to end']?.start_date === D(11) && moved['Test end to end']?.due_date === D(12));
+  ok('no clashes are left', r.data.dependency_issues.length === 0);
+  r = await api('GET', `/projects/${P}/tasks/${ui.id}`, tok.dev);
+  ok('the move is in the moved task\'s history', r.data.activity.some((a) => (a.changes || []).some((c) => c.field === 'pushed_back' && c.from === 'Build the API')));
+
+  r = await api('DELETE', `/projects/${P}/tasks/${ui.id}`, tok.lead);
+  ok('deleting a task frees what waited for it', (await M.ProjectTask.findById(qa.id).lean()).depends_on.length === 0);
+
   // ── removal ──────────────────────────────────────────────────────────────
   console.log('\n# Removing a task');
   r = await api('DELETE', `/projects/${P}/tasks/${login.id}`, tok.lead);

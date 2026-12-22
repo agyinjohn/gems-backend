@@ -5,6 +5,7 @@ const {
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const projectService = require('../services/projectService');
+const deps = require('../services/taskDependencies');
 const forecastService = require('../services/projectForecastService');
 const eotService = require('../services/projectEotService');
 const notify = require('../services/notificationService');
@@ -250,6 +251,7 @@ const get = async (req, res) => {
       report_status: reportStatus(project, latest),
       milestones: withIds(milestones),
       tasks: withIds(tasks),
+      dependency_issues: deps.findIssues(tasks),
       variations: withIds(variations),
       financials,
     },
@@ -567,6 +569,22 @@ async function readTaskInput(req, project, existing) {
     if (labels.length > MAX_LABELS) return bad(`A task can have up to ${MAX_LABELS} labels.`);
     out.labels = labels;
   }
+  if (b.depends_on !== undefined) {
+    if (!Array.isArray(b.depends_on)) return bad('What a task waits for must be a list.');
+    const ids = [...new Set(b.depends_on.map(String))];
+    if (ids.length > 20) return bad('A task can wait for up to 20 others.');
+    if (ids.some((x) => !isId(x))) return bad('That task was not found on this project.');
+    if (existing && ids.includes(String(existing._id))) return bad('A task cannot wait for itself.');
+    if (ids.length) {
+      const all = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id }).select('depends_on').lean();
+      const here = new Set(all.map((t) => String(t._id)));
+      if (ids.some((x) => !here.has(x))) return bad('That task was not found on this project.');
+      if (existing && deps.wouldLoop(all, existing._id, ids)) {
+        return bad('That would make tasks wait for each other in a circle, so none could ever start.');
+      }
+    }
+    out.depends_on = ids;
+  }
   if (b.checklist !== undefined) {
     if (!Array.isArray(b.checklist)) return bad('The checklist must be a list.');
     if (b.checklist.length > MAX_CHECKLIST) return bad(`A checklist can have up to ${MAX_CHECKLIST} items.`);
@@ -615,6 +633,15 @@ async function describeChanges(req, task, fields) {
   if (fields.assignee_id !== undefined && !same(fields.assignee_id, task.assignee_id)) {
     const n = await names(Employee, [task.assignee_id, fields.assignee_id]);
     changes.push({ field: 'assignee', from: n[String(task.assignee_id)] || 'nobody', to: n[String(fields.assignee_id)] || 'nobody' });
+  }
+  if (fields.depends_on !== undefined) {
+    const before = (task.depends_on || []).map(String).sort();
+    const after = [...fields.depends_on].map(String).sort();
+    if (before.join() !== after.join()) {
+      const n = await names(ProjectTask, [...before, ...after]);
+      const list = (ids) => (ids.length ? ids.map((x) => n[x] || 'a removed task').join(', ') : 'nothing');
+      changes.push({ field: 'waits_for', from: list(before), to: list(after) });
+    }
   }
   if (fields.milestone_id !== undefined && !same(fields.milestone_id, task.milestone_id)) {
     const n = await names(ProjectMilestone, [task.milestone_id, fields.milestone_id]);
@@ -710,7 +737,19 @@ const updateTask = async (req, res) => {
   await task.save();
   if (changes.length) await logActivity(req, task, { kind: 'change', changes });
   const progress = await projectService.recalculate(task.project_id, req.tenant_id);
-  res.json({ success: true, data: task, project_progress: progress });
+
+  // What this change does to the work around it: tasks waiting for this one
+  // that now start before it is due, and starting work whose turn hasn't come.
+  const all = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id })
+    .select('name status start_date due_date depends_on').lean();
+  const issues = deps.findIssues(all);
+  const knockOn = issues.filter((i) => i.waits_for_id === String(task._id));
+  const warnings = [];
+  if (fields.status === 'in_progress' || fields.status === 'review') {
+    const open = all.filter((t) => (task.depends_on || []).map(String).includes(String(t._id)) && t.status !== 'done');
+    if (open.length) warnings.push(`This waits for ${open.map((t) => t.name).join(', ')}, which ${open.length === 1 ? 'isn\'t' : 'aren\'t'} done yet.`);
+  }
+  res.json({ success: true, data: task, project_progress: progress, knock_on: knockOn, warnings, dependency_issues: issues });
 
   const assigneeNow = String(task.assignee_id || '');
   if (assigneeNow && assigneeNow !== assigneeBefore && assigneeNow !== String(await callerEmployeeId(req) || '')) {
@@ -723,10 +762,55 @@ const removeTask = async (req, res) => {
   if (!task) return notFound(res, project, 'Task');
   await task.deleteOne();
   await ProjectTaskActivity.deleteMany({ task_id: task._id, tenant_id: req.tenant_id });
+  // Nothing waits for a task that's gone.
+  await ProjectTask.updateMany({ project_id: task.project_id, tenant_id: req.tenant_id, depends_on: task._id }, { $pull: { depends_on: task._id } });
   // Files stay with the project; they only stop pointing at a task that's gone.
   await ProjectDocument.updateMany({ task_id: task._id, tenant_id: req.tenant_id }, { $unset: { task_id: '' } });
   const progress = await projectService.recalculate(task.project_id, req.tenant_id);
   res.json({ success: true, project_progress: progress });
+};
+
+/**
+ * Push back the tasks that wait for this one (and those that wait for them)
+ * just far enough that none starts before what it waits for is due. Each keeps
+ * its length; finished work stays put. Every move is written in the history
+ * of the task it moved.
+ */
+const pushBackWaiting = async (req, res) => {
+  const { project, doc: task } = await findChild(req, ProjectTask, 'taskId');
+  if (!task) return notFound(res, project, 'Task');
+  const all = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id })
+    .select('name status start_date due_date depends_on').lean();
+  const moves = deps.planShift(all, task._id);
+  const byId = new Map(all.map((t) => [String(t._id), t]));
+  for (const m of moves) {
+    const before = byId.get(m.id);
+    await ProjectTask.updateOne({ _id: m.id, tenant_id: req.tenant_id }, {
+      $set: {
+        start_date: m.start_date ? new Date(`${m.start_date}T00:00:00Z`) : null,
+        due_date: m.due_date ? new Date(`${m.due_date}T00:00:00Z`) : null,
+      },
+      // A new date means a new due reminder.
+      $unset: { due_alert: '' },
+    });
+    await ProjectTaskActivity.create({
+      tenant_id: req.tenant_id, project_id: project._id, task_id: m.id,
+      kind: 'change', author_id: req.user._id, author_name: req.user.name,
+      changes: [
+        ...(before.start_date ? [{ field: 'start_date', from: dayText(before.start_date), to: dayText(m.start_date) }] : []),
+        ...(before.due_date ? [{ field: 'due_date', from: dayText(before.due_date), to: dayText(m.due_date) }] : []),
+        { field: 'pushed_back', from: task.name, to: `${m.days} day${m.days === 1 ? '' : 's'}` },
+      ],
+    });
+  }
+  const after = await ProjectTask.find({ project_id: project._id, tenant_id: req.tenant_id })
+    .select('name status start_date due_date depends_on').lean();
+  res.json({ success: true, data: { moved: moves, dependency_issues: deps.findIssues(after) } });
+  if (moves.length) {
+    await audit(req, 'PUSH_BACK_TASKS', 'projects',
+      `${req.user.name} pushed back ${moves.length} task${moves.length === 1 ? '' : 's'} waiting for ${task.name} on ${project.code}`,
+      { task: task.name, moved: moves.length });
+  }
 };
 
 /**
@@ -1944,7 +2028,7 @@ const removeDocument = async (req, res) => {
 module.exports = {
   list, get, create, update, remove, financials,
   addMilestone, updateMilestone, removeMilestone,
-  addTask, getTask, updateTask, removeTask, commentOnTask, editTaskComment, myTasks,
+  addTask, getTask, updateTask, removeTask, pushBackWaiting, commentOnTask, editTaskComment, myTasks,
   addVariation, decideVariation, removeVariation,
   listTime, logTime, removeTime,
   billing, createProgressInvoice, releaseRetention, certificate, listTypes,

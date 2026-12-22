@@ -1942,6 +1942,8 @@ const projectTaskSchema = new Schema({
   }],
   // Order within its column on the board; lower comes first.
   position:     { type: Number, default: 0 },
+  // Tasks on the same project that must finish before this one can start.
+  depends_on:   [{ type: Schema.Types.ObjectId, ref: 'ProjectTask' }],
   created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
   // "<stage>:<due date>" of the last due reminder, so each is sent once and
   // moving the date re-arms it.
