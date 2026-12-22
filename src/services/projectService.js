@@ -128,7 +128,8 @@ async function getFinancials(projectId, tenantId) {
       { $group: { _id: null, total: { $sum: '$total_cost' } } },
     ]),
     ProjectTimeLog.aggregate([
-      { $match: match },
+      // Hours waiting for approval (or turned down) aren't a cost yet.
+      { $match: { ...match, status: { $nin: ['draft', 'submitted', 'rejected'] } } },
       { $group: { _id: null, total: { $sum: '$cost' }, hours: { $sum: '$hours' } } },
     ]),
     Invoice.aggregate([

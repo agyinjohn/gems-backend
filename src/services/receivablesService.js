@@ -217,6 +217,7 @@ async function makeFromProfile(p, date, actorId) {
     lines: p.lines.map((l) => ({ description: l.description, quantity: l.quantity, unit_price: l.unit_price, tax_rate: l.tax_rate, total: l.total })),
     subtotal: p.subtotal, tax_amount: p.tax_amount, total: p.total, amount_paid: 0, amount_due: p.total,
     status: 'draft', notes: p.notes || '', recurring_id: p._id, created_by: actorId || p.created_by,
+    ...(p.project_id ? { project_id: p.project_id, work_value: p.subtotal } : {}),
   });
   let delivered = null;
   if (p.mode === 'send') {

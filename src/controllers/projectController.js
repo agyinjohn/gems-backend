@@ -1,11 +1,13 @@
 const {
   Project, ProjectMilestone, ProjectTask, ProjectVariation, ProjectTimeLog,
   ProjectTaskActivity, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
-  Customer, Employee, Expense, PurchaseOrder, Invoice,
+  Customer, Employee, Expense, PurchaseOrder, Invoice, RecurringInvoice,
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const projectService = require('../services/projectService');
 const deps = require('../services/taskDependencies');
+const hoursService = require('../services/projectHoursService');
+const receivables = require('../services/receivablesService');
 const forecastService = require('../services/projectForecastService');
 const eotService = require('../services/projectEotService');
 const notify = require('../services/notificationService');
@@ -316,6 +318,33 @@ const update = async (req, res) => {
     'report_frequency', 'advanced_tools',
   ];
   for (const f of fields) if (req.body[f] !== undefined) project[f] = req.body[f];
+
+  // How the client pays, and what an hour is billed at.
+  if (req.body.billing_mode !== undefined) {
+    if (!['stages', 'hourly', 'retainer'].includes(req.body.billing_mode)) {
+      return res.status(400).json({ success: false, message: 'Bill by stage, by the hour, or as a retainer.' });
+    }
+    project.billing_mode = req.body.billing_mode;
+  }
+  if (req.body.default_bill_rate !== undefined) {
+    const r = Number(req.body.default_bill_rate);
+    if (!Number.isFinite(r) || r < 0) return res.status(400).json({ success: false, message: 'The hourly rate must be zero or more.' });
+    project.default_bill_rate = hoursService.round2(r);
+  }
+  if (req.body.bill_rates !== undefined) {
+    if (!Array.isArray(req.body.bill_rates)) return res.status(400).json({ success: false, message: 'Rates must be a list.' });
+    const onProject = new Set(projectPeople(project));
+    const rates = [];
+    for (const r of req.body.bill_rates) {
+      const rate = Number(r?.rate);
+      if (!r?.employee_id || !onProject.has(String(r.employee_id))) {
+        return res.status(400).json({ success: false, message: 'Rates can only be set for people on the project.' });
+      }
+      if (!Number.isFinite(rate) || rate < 0) return res.status(400).json({ success: false, message: 'Each rate must be zero or more.' });
+      if (rate > 0) rates.push({ employee_id: r.employee_id, rate: hoursService.round2(rate) });
+    }
+    project.bill_rates = rates;
+  }
 
   if (req.body.customer_id !== undefined) {
     if (req.body.customer_id) {
@@ -1016,6 +1045,7 @@ const logTime = async (req, res) => {
     hourly_rate: rate,
     cost: projectService.round2(worked * rate),
     notes,
+    billable: req.body.billable !== false,
     created_by: req.user._id,
   });
 
@@ -1025,6 +1055,10 @@ const logTime = async (req, res) => {
 const removeTime = async (req, res) => {
   const { project, doc: log } = await findChild(req, ProjectTimeLog, 'logId');
   if (!log) return notFound(res, project, 'Time entry');
+  // Hours on a live invoice stay, or the invoice would bill time that isn't there.
+  if (log.invoice_id && await Invoice.exists({ _id: log.invoice_id, tenant_id: req.tenant_id, status: { $ne: 'void' } })) {
+    return res.status(400).json({ success: false, message: 'These hours are on an invoice. Void the invoice first.' });
+  }
   await log.deleteOne();
   res.json({ success: true });
 };
@@ -1052,10 +1086,221 @@ const billing = async (req, res) => {
     }).select('name billable_amount actual_end').sort({ sequence: 1 }).lean(),
   ]);
 
+  // Hours: what's ready to bill, and how this month and last sit against a
+  // retainer. Only worked out for projects that bill that way.
+  const mode = project.billing_mode || 'stages';
+  let hours = null;
+  if (mode !== 'stages') {
+    const thisMonth = hoursService.monthKey(new Date());
+    const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - 1);
+    const lastMonth = hoursService.monthKey(d);
+    const [open, totals, months] = await Promise.all([
+      mode === 'hourly' ? hoursService.unbilled(project, req.tenant_id) : null,
+      hoursService.hourTotals(project, req.tenant_id),
+      mode === 'retainer' ? Promise.all([lastMonth, thisMonth].map((m) => hoursService.retainerMonth(project, req.tenant_id, m))) : null,
+    ]);
+    const recurring = project.retainer?.recurring_id
+      ? await RecurringInvoice.findOne({ _id: project.retainer.recurring_id, tenant_id: req.tenant_id }).select('status next_run total count').lean()
+      : null;
+    hours = {
+      totals,
+      unbilled: open && { people: open.people, hours: open.hours, amount: open.amount, missing_rate: open.missing_rate },
+      retainer_months: months,
+      retainer_schedule: recurring && { id: String(recurring._id), status: recurring.status, next_run: recurring.next_run, total: recurring.total, count: recurring.count },
+    };
+  }
+
   res.json({
     success: true,
-    data: { position, invoices: withIds(invoices), billable_milestones: withIds(billable) },
+    data: {
+      position, invoices: withIds(invoices), billable_milestones: withIds(billable),
+      billing_mode: mode,
+      default_bill_rate: project.default_bill_rate || 0,
+      bill_rates: (project.bill_rates || []).map((r) => ({ employee_id: String(r.employee_id), rate: r.rate })),
+      retainer: {
+        amount: project.retainer?.amount || 0, included_hours: project.retainer?.included_hours || 0,
+        overage_rate: project.retainer?.overage_rate || 0, active: !!recurringActive(project),
+      },
+      hours,
+    },
   });
+};
+
+const recurringActive = (project) => !!project.retainer?.recurring_id;
+
+/** Number the next invoice and create it; shared by the hourly and retainer bills. */
+const newProjectInvoice = (req, project, { lines, dueDate, notes }) => {
+  const subtotal = hoursService.round2(lines.reduce((s, l) => s + l.total, 0));
+  return receivables.createNumbered({
+    tenant_id: req.tenant_id, branch_id: project.branch_id,
+    customer_id: project.customer_id, customer_name: project.customer_name,
+    issue_date: new Date(), due_date: dueDate, lines,
+    subtotal, tax_amount: 0, total: subtotal, amount_paid: 0, amount_due: subtotal,
+    status: 'draft', notes, project_id: project._id, work_value: subtotal, retention_amount: 0,
+    created_by: req.user._id,
+  });
+};
+
+const readDue = (body, project) => {
+  if (body.due_date) {
+    const d = new Date(body.due_date);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  return new Date(Date.now() + (project.payment_terms_days ?? 30) * 86400000);
+};
+
+/**
+ * Bill approved, billable hours not yet on an invoice: one line per person at
+ * their rate, saying which days it covers. The hours are marked as billed on
+ * it, so they can't go on a second invoice (unless this one is voided).
+ */
+const invoiceHours = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (!project.customer_id) return res.status(400).json({ success: false, message: 'Link a client to the project before invoicing.' });
+  const upTo = req.body?.up_to ? new Date(`${String(req.body.up_to).slice(0, 10)}T00:00:00Z`) : null;
+  const due = readDue(req.body || {}, project);
+  if (!due) return res.status(400).json({ success: false, message: 'The due date is not a date.' });
+
+  const open = await hoursService.unbilled(project, req.tenant_id, { upTo });
+  if (!open.entries.length) return res.status(400).json({ success: false, message: 'There are no approved billable hours waiting to be billed.' });
+  if (open.missing_rate.length) {
+    return res.status(400).json({ success: false, message: `Set a bill rate for ${open.missing_rate.join(', ')} first (Billing, Hourly rates).` });
+  }
+  const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const lines = open.people.map((p) => ({
+    description: `${p.name}: ${p.hours} hours, ${day(p.from)}${+new Date(p.from) !== +new Date(p.to) ? ` to ${day(p.to)}` : ''}`,
+    quantity: p.hours, unit_price: p.rate, tax_rate: 0, total: p.amount,
+  }));
+  const invoice = await newProjectInvoice(req, project, {
+    lines, dueDate: due, notes: req.body?.notes || `Time on ${project.name}`,
+  });
+  // Mark each hour with the invoice and the rate it went out at.
+  const byRate = new Map();
+  for (const l of open.entries) {
+    const rate = hoursService.rateFor(project, l.employee_id?._id || l.employee_id);
+    byRate.set(rate, [...(byRate.get(rate) || []), l._id]);
+  }
+  for (const [rate, ids] of byRate) {
+    await ProjectTimeLog.updateMany({ _id: { $in: ids } }, { $set: { invoice_id: invoice._id, bill_rate: rate } });
+  }
+  res.status(201).json({ success: true, data: invoice });
+  await audit(req, 'PROJECT_HOURS_INVOICE', 'projects',
+    `${req.user.name} billed ${open.hours} hours on ${project.code} as ${invoice.invoice_number}`,
+    { invoice_number: invoice.invoice_number, hours: open.hours, amount: open.amount });
+};
+
+/**
+ * Set up (or change) a monthly retainer. It runs on a recurring invoice, so it
+ * is made, numbered, sent and chased like any other; the invoices it makes
+ * land on the project.
+ */
+const setRetainer = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (!project.customer_id) return res.status(400).json({ success: false, message: 'Link a client to the project first.' });
+  const b = req.body || {};
+  const amountN = Number(b.amount);
+  const included = Number(b.included_hours ?? 0);
+  const overage = Number(b.overage_rate ?? 0);
+  if (!Number.isFinite(amountN) || amountN <= 0) return res.status(400).json({ success: false, message: 'Enter the monthly amount.' });
+  if (!Number.isFinite(included) || included < 0 || !Number.isFinite(overage) || overage < 0) {
+    return res.status(400).json({ success: false, message: 'Hours included and the rate for extra hours must be zero or more.' });
+  }
+  const amt = hoursService.round2(amountN);
+  const customer = await Customer.findOne({ _id: project.customer_id, tenant_id: req.tenant_id }).select('name email phone').lean();
+  const line = { description: `Monthly retainer: ${project.name}${included ? ` (${included} hours included)` : ''}`, quantity: 1, unit_price: amt, tax_rate: 0, total: amt };
+  const profileFields = {
+    name: `Retainer: ${project.code}`, project_id: project._id, branch_id: project.branch_id || null,
+    customer_id: project.customer_id, customer_name: customer?.name || project.customer_name,
+    customer_email: customer?.email || '', customer_phone: customer?.phone || '',
+    lines: [line], subtotal: amt, tax_amount: 0, total: amt,
+    due_days: Number.isFinite(Number(b.due_days)) ? Math.max(0, Number(b.due_days)) : (project.payment_terms_days ?? 14),
+    mode: b.mode === 'send' ? 'send' : 'draft',
+    send_by: b.mode === 'send' ? (customer?.email ? 'email' : customer?.phone ? 'sms' : 'none') : 'none',
+  };
+  let profile = project.retainer?.recurring_id
+    ? await RecurringInvoice.findOne({ _id: project.retainer.recurring_id, tenant_id: req.tenant_id })
+    : null;
+  if (profile && profile.status !== 'ended') {
+    Object.assign(profile, profileFields);
+    await profile.save();
+  } else {
+    const start = b.start_date ? new Date(`${String(b.start_date).slice(0, 10)}T00:00:00Z`) : (() => {
+      const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
+    })();
+    if (Number.isNaN(start.getTime())) return res.status(400).json({ success: false, message: 'The first invoice date is not a date.' });
+    profile = await RecurringInvoice.create({
+      ...profileFields, tenant_id: req.tenant_id, frequency: 'monthly', every: 1,
+      start_date: start, next_run: start, status: 'active',
+      created_by: req.user._id, created_by_name: req.user.name,
+    });
+  }
+  project.billing_mode = 'retainer';
+  project.set('retainer.amount', amt);
+  project.set('retainer.included_hours', included);
+  project.set('retainer.overage_rate', hoursService.round2(overage));
+  project.set('retainer.recurring_id', profile._id);
+  await project.save();
+  res.json({ success: true, data: { recurring_id: String(profile._id), next_run: profile.next_run } });
+  await audit(req, 'PROJECT_RETAINER', 'projects', `${req.user.name} set a ${project.currency} ${amt.toFixed(2)} monthly retainer on ${project.code}`, { amount: amt, included_hours: included });
+};
+
+/** End the retainer: no more monthly invoices. Invoices already made stay. */
+const stopRetainer = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (project.retainer?.recurring_id) {
+    await RecurringInvoice.updateOne({ _id: project.retainer.recurring_id, tenant_id: req.tenant_id }, { $set: { status: 'ended', next_run: null } });
+  }
+  project.set('retainer.recurring_id', undefined);
+  await project.save();
+  res.json({ success: true });
+  await audit(req, 'PROJECT_RETAINER_ENDED', 'projects', `${req.user.name} ended the retainer on ${project.code}`, {});
+};
+
+/** Bill a month's hours over the retainer, once. */
+const billRetainerOverage = async (req, res) => {
+  const project = await findScoped(req);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  if (!project.customer_id) return res.status(400).json({ success: false, message: 'Link a client to the project before invoicing.' });
+  const month = String(req.body?.month || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return res.status(400).json({ success: false, message: 'Choose the month.' });
+  if (month >= hoursService.monthKey(new Date())) return res.status(400).json({ success: false, message: 'Bill a month once it is over.' });
+  const usage = await hoursService.retainerMonth(project, req.tenant_id, month);
+  if (usage.billed) return res.status(400).json({ success: false, message: `Hours over the retainer in ${usage.label} were already billed.` });
+  if (usage.over_hours <= 0) return res.status(400).json({ success: false, message: `${usage.label} stayed within the retainer.` });
+  if (!(usage.overage_rate > 0)) return res.status(400).json({ success: false, message: 'Set the rate for extra hours first.' });
+  if (usage.pending_hours > 0) {
+    return res.status(400).json({ success: false, message: `${usage.pending_hours} hours in ${usage.label} are still waiting for approval. Decide on them first.` });
+  }
+  const due = readDue(req.body || {}, project);
+  if (!due) return res.status(400).json({ success: false, message: 'The due date is not a date.' });
+  // Claim the month before making the invoice, so two clicks can't bill it twice.
+  const claimed = await Project.updateOne(
+    { _id: project._id, tenant_id: req.tenant_id, 'retainer.overage_billed': { $ne: month } },
+    { $addToSet: { 'retainer.overage_billed': month } },
+  );
+  if (!claimed.modifiedCount) return res.status(400).json({ success: false, message: `Hours over the retainer in ${usage.label} were already billed.` });
+  let invoice;
+  try {
+    invoice = await newProjectInvoice(req, project, {
+      lines: [{
+        description: `Hours over the retainer in ${usage.label}: ${usage.used_hours} worked, ${usage.included_hours} included`,
+        quantity: usage.over_hours, unit_price: usage.overage_rate, tax_rate: 0, total: usage.overage_amount,
+      }],
+      dueDate: due, notes: `Extra hours on ${project.name}, ${usage.label}`,
+    });
+  } catch (err) {
+    await Project.updateOne({ _id: project._id }, { $pull: { 'retainer.overage_billed': month } });
+    throw err;
+  }
+  await ProjectTimeLog.updateMany({
+    tenant_id: req.tenant_id, project_id: project._id, work_date: hoursService.monthRange(month),
+    status: { $nin: ['draft', 'submitted', 'rejected'] }, billable: { $ne: false }, invoice_id: null,
+  }, { $set: { invoice_id: invoice._id, bill_rate: usage.overage_rate } });
+  res.status(201).json({ success: true, data: invoice });
+  await audit(req, 'PROJECT_RETAINER_OVERAGE', 'projects', `${req.user.name} billed ${usage.over_hours} extra hours on ${project.code} for ${usage.label}`, { month, hours: usage.over_hours });
 };
 
 /**
@@ -2031,7 +2276,7 @@ module.exports = {
   addTask, getTask, updateTask, removeTask, pushBackWaiting, commentOnTask, editTaskComment, myTasks,
   addVariation, decideVariation, removeVariation,
   listTime, logTime, removeTime,
-  billing, createProgressInvoice, releaseRetention, certificate, listTypes,
+  billing, createProgressInvoice, invoiceHours, setRetainer, stopRetainer, billRetainerOverage, releaseRetention, certificate, listTypes,
   trackLink, revokeTrackLink, shareDocument, listMessages, postMessage,
   setBaseline, listBaselines, schedule, cashflow,
   eotAnalysis, listEot, createEot, updateEot, decideEot, removeEot,

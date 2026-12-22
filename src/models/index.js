@@ -1887,6 +1887,26 @@ const projectSchema = new Schema({
   // Cached from the milestone weights so lists don't have to aggregate.
   // projectService.recalculate is the only thing that writes it.
   progress_pct:   { type: Number, default: 0 },
+  // How the client pays: by stage (milestone invoices), by the hour (approved
+  // billable time), or a fixed monthly retainer with hours included.
+  billing_mode:   { type: String, enum: ['stages', 'hourly', 'retainer'], default: 'stages' },
+  // What an hour is billed at; a person's own rate on this project wins.
+  default_bill_rate: { type: Number, default: 0, min: 0 },
+  bill_rates: [{
+    _id: false,
+    employee_id: { type: Schema.Types.ObjectId, ref: 'Employee' },
+    rate:        { type: Number, min: 0 },
+  }],
+  retainer: {
+    amount:         { type: Number, default: 0 },
+    included_hours: { type: Number, default: 0 },
+    // An hour over what's included is billed at this.
+    overage_rate:   { type: Number, default: 0 },
+    // The recurring invoice that bills the retainer each month.
+    recurring_id:   { type: Schema.Types.ObjectId, ref: 'RecurringInvoice' },
+    // Months ('YYYY-MM') whose hours over the retainer have been billed.
+    overage_billed: { type: [String], default: [] },
+  },
   created_by:     { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 projectSchema.index({ tenant_id: 1, branch_id: 1, status: 1 });
@@ -2010,8 +2030,22 @@ const projectTimeLogSchema = new Schema({
   //                so replaceable as a block when that day is re-allocated.
   // 'manual'     — booked directly against a project by someone who knew what
   //                was worked on, and never overwritten by an allocation.
-  source:        { type: String, enum: ['manual', 'attendance'], default: 'manual' },
+  source:        { type: String, enum: ['manual', 'attendance', 'timesheet', 'timer'], default: 'manual' },
   attendance_id: { type: Schema.Types.ObjectId, ref: 'Attendance' },
+  // Hours a person books for themselves go through their lead before they
+  // count: draft -> submitted -> approved (or rejected, with a reason, and
+  // back to draft to fix). Hours booked by a manager, or split out of
+  // attendance, are approved as they are made.
+  status:        { type: String, enum: ['draft', 'submitted', 'approved', 'rejected'], default: 'approved' },
+  submitted_at:  Date,
+  decided_by:    { type: Schema.Types.ObjectId, ref: 'User' },
+  decided_at:    Date,
+  rejected_reason: { type: String, maxlength: 500 },
+  // Whether the client pays for this hour.
+  billable:      { type: Boolean, default: true },
+  // The invoice it was billed on. An hour on a voided invoice is billable again.
+  invoice_id:    { type: Schema.Types.ObjectId, ref: 'Invoice' },
+  bill_rate:     Number,
   notes:       String,
   created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
@@ -2020,6 +2054,21 @@ projectTimeLogSchema.index({ tenant_id: 1, project_id: 1, work_date: -1 });
 // behind both the allocation board and the guard against booking more hours
 // than were actually worked.
 projectTimeLogSchema.index({ tenant_id: 1, employee_id: 1, work_date: 1 });
+// Waiting for approval, and hours ready to bill.
+projectTimeLogSchema.index({ tenant_id: 1, status: 1, project_id: 1 });
+
+// A running clock: one per person. Stopping it books the time as a draft
+// timesheet entry, so a forgotten clock is caught at submission, not paid.
+const projectTimerSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employee_id: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask' },
+  started_at:  { type: Date, required: true },
+  billable:    { type: Boolean, default: true },
+  notes:       { type: String, maxlength: 500 },
+}, { timestamps: true });
+projectTimerSchema.index({ tenant_id: 1, employee_id: 1 }, { unique: true });
 
 // A day on site. Beyond being a record of what happened, this is the evidence
 // base for an extension-of-time claim — which is why weather and delays are
@@ -2543,7 +2592,7 @@ const allSchemas = [
   payoutMethodSchema, payoutSchema,
   smsPurchaseSchema, smsTemplateSchema, smsMessageSchema,
   emailTemplateSchema, emailMessageSchema,
-  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectVariationSchema, projectTimeLogSchema,
+  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectVariationSchema, projectTimeLogSchema,
   projectDiarySchema, projectDocumentSchema, projectBaselineSchema, projectEotClaimSchema,
   projectMessageSchema, projectReportSchema, workTaskSchema,
   contractSchema, contractDocumentSchema, contractNoteSchema,
@@ -2628,6 +2677,7 @@ module.exports = {
   ProjectMilestone:      mongoose.model('ProjectMilestone', projectMilestoneSchema),
   ProjectTask:           mongoose.model('ProjectTask', projectTaskSchema),
   ProjectTaskActivity:   mongoose.model('ProjectTaskActivity', projectTaskActivitySchema),
+  ProjectTimer:          mongoose.model('ProjectTimer', projectTimerSchema),
   ProjectVariation:      mongoose.model('ProjectVariation', projectVariationSchema),
   ProjectTimeLog:        mongoose.model('ProjectTimeLog', projectTimeLogSchema),
   ProjectDiary:          mongoose.model('ProjectDiary', projectDiarySchema),

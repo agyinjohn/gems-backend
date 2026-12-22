@@ -1079,6 +1079,10 @@ router.delete('/projects/:id/eot/:claimId',  authenticate, requireTenant, requir
 
 router.get('/projects/:id/billing',          authenticate, requireTenant, requireFeature('projects'), projects.billing);
 router.post('/projects/:id/invoices',        authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.createProgressInvoice);
+router.post('/projects/:id/invoices/hours',  authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.invoiceHours);
+router.put('/projects/:id/retainer',         authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.setRetainer);
+router.delete('/projects/:id/retainer',      authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.stopRetainer);
+router.post('/projects/:id/retainer/overage', authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.billRetainerOverage);
 router.post('/projects/:id/retention-release', authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.releaseRetention);
 router.get('/projects/:id/invoices/:invoiceId/certificate', authenticate, requireTenant, requireFeature('projects'), projects.certificate);
 
