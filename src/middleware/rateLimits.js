@@ -83,6 +83,10 @@ module.exports = {
   siteContact: make({ windowMs: HOUR, max: 5, key: ip,
     message: 'You have sent several messages already. Please wait a while, or call or WhatsApp us.' }),
 
+  // Job applications from the public careers page, by address.
+  careersApply: make({ windowMs: HOUR, max: 5, key: ip,
+    message: 'Several applications were sent from this connection in the last hour. Please try again later.' }),
+
   // Anonymous submissions with files.
   publicSubmit: make({ windowMs: HOUR, max: 20, key: ip,
     message: 'Too many submissions from this connection. Please try again later.' }),

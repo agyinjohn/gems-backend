@@ -1526,6 +1526,13 @@ router.get('/ess/me', authenticate, async (req, res) => {
     },
   });
 });
+// Shifts, training, conduct records and checklist steps for the signed-in employee.
+const people = require('../controllers/peopleController');
+router.get('/ess/people', authenticate, async (req, res) => people.mine(req, res, await resolveEssEmployee(req)));
+router.post('/ess/conduct/:id/acknowledge', authenticate, async (req, res) => people.acknowledgeConduct(req, res, await resolveEssEmployee(req)));
+router.patch('/ess/checklists/:id/items/:itemId', authenticate, async (req, res) => people.tickMine(req, res, await resolveEssEmployee(req)));
+router.get('/ess/training/:id/certificate', authenticate, requireTenant, people.trainingCertificate);
+
 router.get('/ess/leave-requests', authenticate, async (req, res) => {
   const employee = await resolveEssEmployee(req);
   if (!employee) return res.json({ success: true, data: [] });

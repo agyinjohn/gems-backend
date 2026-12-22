@@ -354,6 +354,135 @@ stockSerialSchema.index({ tenant_id: 1, product_id: 1, status: 1, branch_id: 1 }
 stockSerialSchema.index({ tenant_id: 1, order_id: 1 });
 withJson(stockSerialSchema);
 
+// ── HR: recruitment, checklists, conduct, training, rota ─────────────────────
+const fileSchema = new Schema({ data: String, name: String, mime: String, size: Number }, { _id: false });
+
+const jobOpeningSchema = new Schema({
+  tenant_id:       { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  title:           { type: String, required: true, trim: true },
+  department:      { type: String, default: '' },
+  branch_id:       { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  location:        { type: String, default: '' },
+  employment_type: { type: String, enum: ['full_time', 'part_time', 'contract', 'intern'], default: 'full_time' },
+  description:     { type: String, default: '' },
+  requirements:    { type: String, default: '' },
+  salary_text:     { type: String, default: '' },
+  openings:        { type: Number, default: 1 },
+  closing_date:    { type: Date, default: null },
+  status:          { type: String, enum: ['draft', 'open', 'closed'], default: 'draft' },
+  created_by:      { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+jobOpeningSchema.index({ tenant_id: 1, status: 1, createdAt: -1 });
+withJson(jobOpeningSchema);
+
+const STAGES = ['applied', 'shortlisted', 'interview', 'offer', 'hired', 'rejected'];
+const applicantSchema = new Schema({
+  tenant_id:          { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  job_id:             { type: Schema.Types.ObjectId, ref: 'JobOpening', required: true },
+  name:               { type: String, required: true, trim: true },
+  email:              { type: String, default: '', lowercase: true, trim: true },
+  phone:              { type: String, default: '' },
+  cover_note:         { type: String, default: '' },
+  cv:                 { type: fileSchema, default: null },
+  source:             { type: String, enum: ['careers_page', 'manual', 'referral'], default: 'manual' },
+  stage:              { type: String, enum: STAGES, default: 'applied' },
+  rating:             { type: Number, min: 0, max: 5, default: 0 },
+  interview_at:       { type: Date, default: null },
+  interview_place:    { type: String, default: '' },
+  notes:              [{ _id: false, at: { type: Date, default: Date.now }, by_name: String, text: String }],
+  hired_employee_id:  { type: Schema.Types.ObjectId, ref: 'Employee', default: null },
+  ip:                 { type: String, default: '' },
+}, { timestamps: true });
+applicantSchema.index({ tenant_id: 1, job_id: 1, stage: 1, createdAt: -1 });
+applicantSchema.index({ tenant_id: 1, job_id: 1, email: 1 });
+withJson(applicantSchema);
+
+const OWNERS = ['hr', 'manager', 'it', 'finance', 'employee'];
+const checklistTemplateSchema = new Schema({
+  tenant_id: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  kind:      { type: String, enum: ['onboarding', 'offboarding'], required: true },
+  name:      { type: String, required: true, trim: true },
+  items:     [{ _id: false, title: String, owner: { type: String, enum: OWNERS, default: 'hr' }, due_days: { type: Number, default: 0 } }],
+}, { timestamps: true });
+checklistTemplateSchema.index({ tenant_id: 1, kind: 1 });
+withJson(checklistTemplateSchema);
+
+const employeeChecklistSchema = new Schema({
+  tenant_id:     { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employee_id:   { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  employee_name: { type: String, default: '' },
+  kind:          { type: String, enum: ['onboarding', 'offboarding'], required: true },
+  name:          { type: String, default: '' },
+  items: [{
+    title:        String,
+    owner:        { type: String, enum: OWNERS, default: 'hr' },
+    due_date:     { type: Date, default: null },
+    done:         { type: Boolean, default: false },
+    done_at:      { type: Date, default: null },
+    done_by_name: { type: String, default: '' },
+    note:         { type: String, default: '' },
+  }],
+  status:        { type: String, enum: ['open', 'done', 'cancelled'], default: 'open' },
+  started_by:    { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+employeeChecklistSchema.index({ tenant_id: 1, status: 1, kind: 1 });
+employeeChecklistSchema.index({ tenant_id: 1, employee_id: 1 });
+withJson(employeeChecklistSchema);
+
+const conductCaseSchema = new Schema({
+  tenant_id:         { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employee_id:       { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  kind:              { type: String, enum: ['verbal_warning', 'written_warning', 'final_warning', 'suspension', 'dismissal', 'note', 'commendation'], required: true },
+  title:             { type: String, required: true, trim: true },
+  incident_date:     { type: Date, required: true },
+  details:           { type: String, default: '' },
+  action:            { type: String, default: '' },
+  expires_at:        { type: Date, default: null },     // a warning stops counting after this
+  issued_by:         { type: Schema.Types.ObjectId, ref: 'User' },
+  issued_by_name:    { type: String, default: '' },
+  share_with_employee: { type: Boolean, default: true },
+  acknowledged_at:   { type: Date, default: null },
+  employee_response: { type: String, default: '' },
+  withdrawn_at:      { type: Date, default: null },
+  withdrawn_reason:  { type: String, default: '' },
+}, { timestamps: true });
+conductCaseSchema.index({ tenant_id: 1, employee_id: 1, incident_date: -1 });
+withJson(conductCaseSchema);
+
+const trainingRecordSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employee_id:  { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  title:        { type: String, required: true, trim: true },
+  kind:         { type: String, enum: ['course', 'certification', 'licence'], default: 'course' },
+  provider:     { type: String, default: '' },
+  completed_on: { type: Date, default: null },
+  expires_on:   { type: Date, default: null },
+  cost:         { type: Number, default: 0 },
+  certificate:  { type: fileSchema, default: null },
+  notes:        { type: String, default: '' },
+  warned_at:    { type: Date, default: null },
+  created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+trainingRecordSchema.index({ tenant_id: 1, employee_id: 1 });
+trainingRecordSchema.index({ expires_on: 1, warned_at: 1 });
+withJson(trainingRecordSchema);
+
+const rotaShiftSchema = new Schema({
+  tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:    { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  employee_id:  { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  date:         { type: String, required: true },   // YYYY-MM-DD, the day the shift starts
+  start:        { type: String, required: true },   // HH:MM
+  end:          { type: String, required: true },   // HH:MM; earlier than start means it ends the next day
+  role:         { type: String, default: '' },
+  note:         { type: String, default: '' },
+  published_at: { type: Date, default: null },      // null: a draft, or changed since the staff were told
+  created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: true });
+rotaShiftSchema.index({ tenant_id: 1, date: 1, branch_id: 1 });
+rotaShiftSchema.index({ tenant_id: 1, employee_id: 1, date: 1 });
+withJson(rotaShiftSchema);
+
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
@@ -368,5 +497,12 @@ module.exports = {
   PettyCashEntry:    mongoose.model('PettyCashEntry', pettyCashEntrySchema),
   StockBatch:        mongoose.model('StockBatch', stockBatchSchema),
   StockSerial:       mongoose.model('StockSerial', stockSerialSchema),
+  JobOpening:        mongoose.model('JobOpening', jobOpeningSchema),
+  Applicant:         mongoose.model('Applicant', applicantSchema),
+  ChecklistTemplate: mongoose.model('ChecklistTemplate', checklistTemplateSchema),
+  EmployeeChecklist: mongoose.model('EmployeeChecklist', employeeChecklistSchema),
+  ConductCase:       mongoose.model('ConductCase', conductCaseSchema),
+  TrainingRecord:    mongoose.model('TrainingRecord', trainingRecordSchema),
+  RotaShift:         mongoose.model('RotaShift', rotaShiftSchema),
   withJson,
 };

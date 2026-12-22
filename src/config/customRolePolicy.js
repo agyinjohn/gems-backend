@@ -46,7 +46,7 @@ const RULES = [
 
   // ── People ───────────────────────────────────────────────────────────────
   { prefixes: ['/payroll', '/loans'], pages: ['/hr/*'], legacy: ['hr.view'], action: 'hr.payroll' },
-  { prefixes: ['/employees', '/appraisals', '/leave-types', '/leave-requests', '/holidays', '/attendance', '/hr'],
+  { prefixes: ['/employees', '/appraisals', '/leave-types', '/leave-requests', '/holidays', '/attendance', '/hr', '/rota'],
     pages: ['/hr/*'], readPages: ['/projects'], legacy: ['hr.view'], action: 'hr.manage' },
   { prefixes: ['/ess'], pages: ['/ess'], legacy: ['ess.view'] },
 

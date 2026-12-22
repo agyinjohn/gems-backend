@@ -152,4 +152,45 @@ router.get('/invoice-link/:token', limits.quoteLink, recv.publicInvoice);
 router.get('/quote-link/:token', limits.quoteLink, quotes.publicQuote);
 router.post('/quote-link/:token/respond', limits.quoteLink, quotes.publicRespond);
 
+// ── People: recruitment, checklists, conduct, training, rota ─────────────────
+const people = require('../controllers/peopleController');
+const hrTeam = [...signedIn, requireModule('hr'), authorize('business_owner', 'hr_manager')];
+const rotaTeam = [...signedIn, requireModule('hr'), authorize('business_owner', 'hr_manager', 'branch_manager')];
+router.get('/hr/jobs', hrTeam, people.listJobs);
+router.post('/hr/jobs', hrTeam, people.createJob);
+router.put('/hr/jobs/:id', hrTeam, people.updateJob);
+router.get('/hr/jobs/:id/applicants', hrTeam, people.listApplicants);
+router.post('/hr/jobs/:id/applicants', hrTeam, people.addApplicant);
+router.put('/hr/applicants/:id', hrTeam, people.updateApplicant);
+router.get('/hr/applicants/:id/cv', hrTeam, people.applicantCv);
+router.post('/hr/applicants/:id/hire', hrTeam, people.hire);
+router.get('/careers/:slug', limits.quoteLink, people.publicJobs);
+router.post('/careers/:slug/jobs/:jobId/apply', limits.careersApply, people.publicApply);
+
+router.get('/hr/checklist-templates', hrTeam, people.listTemplates);
+router.post('/hr/checklist-templates', hrTeam, people.createTemplate);
+router.put('/hr/checklist-templates/:id', hrTeam, people.updateTemplate);
+router.delete('/hr/checklist-templates/:id', hrTeam, people.deleteTemplate);
+router.get('/hr/checklists', hrTeam, people.listChecklists);
+router.post('/hr/checklists', hrTeam, people.startChecklist);
+router.patch('/hr/checklists/:id/items/:itemId', hrTeam, people.tickChecklist);
+router.post('/hr/checklists/:id/cancel', hrTeam, people.cancelChecklist);
+
+router.get('/hr/conduct', hrTeam, people.listConduct);
+router.post('/hr/conduct', hrTeam, people.createConduct);
+router.post('/hr/conduct/:id/withdraw', hrTeam, people.withdrawConduct);
+
+router.get('/hr/training', hrTeam, people.listTraining);
+router.post('/hr/training', hrTeam, people.createTraining);
+router.put('/hr/training/:id', hrTeam, people.updateTraining);
+router.delete('/hr/training/:id', hrTeam, people.deleteTraining);
+router.get('/hr/training/:id/certificate', hrTeam, people.trainingCertificate);
+
+router.get('/rota', rotaTeam, people.getRota);
+router.post('/rota/shifts', rotaTeam, people.createShift);
+router.put('/rota/shifts/:id', rotaTeam, people.updateShift);
+router.delete('/rota/shifts/:id', rotaTeam, people.deleteShift);
+router.post('/rota/copy', rotaTeam, people.copyWeek);
+router.post('/rota/publish', rotaTeam, people.publishWeek);
+
 module.exports = router;

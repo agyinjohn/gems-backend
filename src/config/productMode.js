@@ -20,6 +20,7 @@ const PUBLIC_PREFIXES = [
   '/storefront/',
   '/webhooks/',
   '/product-info',
+  '/careers/',
 ];
 
 const ALLOWED_BY_MODE = {
