@@ -124,6 +124,10 @@ const EVENTS = {
     label: 'Reply to your report', hint: 'Someone commented on a project report you wrote.', email: false },
   client_message:           { category: 'projects', direct: true, roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
     label: 'Message from a client', hint: 'A client wrote to you through their project page.', email: true },
+  client_request:           { category: 'projects', direct: true, roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
+    label: 'Request from a client', hint: 'A client reported a problem or asked for a change on their project page.', email: true },
+  client_signoff:           { category: 'projects', direct: true, roles: ['business_owner', 'branch_manager'], pages: ['/projects'],
+    label: 'Client signed off, or asked for changes', hint: 'A client answered a sign-off you asked for.', email: true },
   contract_ending:          { category: 'projects', roles: ['business_owner', 'branch_manager', 'accountant'], pages: ['/contracts'],
     label: 'Contract ending soon', hint: 'An active contract ends within 30 days.', email: true },
   // Money

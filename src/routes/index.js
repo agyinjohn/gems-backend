@@ -1088,6 +1088,12 @@ router.get('/projects/:id/billing',          authenticate, requireTenant, requir
 router.post('/projects/:id/invoices',        authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.createProgressInvoice);
 const delivery = require('../controllers/deliveryController');
 const pj = [authenticate, requireTenant, requireFeature('projects')];
+const clientWorkOffice = require('../controllers/clientWorkController');
+router.post('/projects/:id/milestones/:milestoneId/signoff', ...pj, clientWorkOffice.requestSignoff);
+router.delete('/projects/:id/milestones/:milestoneId/signoff', ...pj, clientWorkOffice.withdrawSignoff);
+router.get('/projects/:id/client-requests', ...pj, clientWorkOffice.listRequests);
+router.post('/projects/:id/client-requests/:requestId/accept', ...pj, clientWorkOffice.acceptRequest);
+router.post('/projects/:id/client-requests/:requestId/reply', ...pj, clientWorkOffice.replyRequest);
 router.get('/projects/:id/risks', ...pj, portfolioCtl.listRisks);
 router.post('/projects/:id/risks', ...pj, portfolioCtl.createRisk);
 router.put('/projects/:id/risks/:riskId', ...pj, portfolioCtl.updateRisk);
@@ -1219,6 +1225,10 @@ router.post('/track/:token/confirm-payment', serviceRequests.confirmPayment);
 
 router.get('/track/:token/documents',       clientPortal.listDocuments);
 router.post('/track/:token/documents',      hrDocUpload.single('file'), clientPortal.uploadDocument);
+const clientWork = require('../controllers/clientWorkController');
+router.post('/track/:token/stages/:stageId/signoff', limits.publicSubmit, clientWork.clientSignoff);
+router.get('/track/:token/requests',        clientWork.clientListRequests);
+router.post('/track/:token/requests',       limits.publicSubmit, clientWork.clientCreateRequest);
 router.get('/track/:token/messages',        clientPortal.listMessages);
 router.post('/track/:token/messages',       clientPortal.postMessage);
 router.post('/storefront/:tenantSlug/customers/register', limits.register, storeCustomer.register);

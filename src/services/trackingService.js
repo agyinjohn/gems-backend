@@ -63,7 +63,7 @@ async function trackedProject(project) {
   const [tenant, milestones, invoices, documents, unread] = await Promise.all([
     Tenant.findById(project.tenant_id).select('business_name phone email logo').lean(),
     ProjectMilestone.find({ project_id: project._id, tenant_id: project.tenant_id })
-      .select('name status progress_pct planned_end actual_end weight sequence')
+      .select('name status progress_pct planned_end actual_end weight sequence signoff')
       .sort({ sequence: 1, createdAt: 1 }).lean(),
     Invoice.find({ project_id: project._id, tenant_id: project.tenant_id, status: { $ne: 'void' } })
       .select('invoice_number issue_date due_date total amount_paid status is_retention_release')
@@ -108,12 +108,26 @@ async function trackedProject(project) {
     // Names and completion only. Weights and billable amounts are how the job
     // is run internally, not what the client asked about.
     stages: milestones.map((m) => ({
+      // Needed to sign one off; useless without the token, which already scopes it.
+      id: String(m._id),
       name: m.name,
       status: m.status,
       progress_pct: round2(m.progress_pct || 0),
       due: m.planned_end || null,
       done_on: m.actual_end || null,
+      // Only what the client needs to answer and to see their answer.
+      signoff: m.signoff?.status ? {
+        status: m.signoff.status,
+        asked_on: m.signoff.requested_at || null,
+        asked_by: m.signoff.requested_by_name || '',
+        note: m.signoff.note || '',
+        decided_on: m.signoff.decided_at || null,
+        signed_by: m.signoff.client_name || '',
+        client_note: m.signoff.client_note || '',
+      } : null,
     })),
+    signoffs_waiting: milestones.filter((m) => m.signoff?.status === 'requested').length,
+    can_request: !['completed', 'cancelled'].includes(project.status),
 
     // Their own money, and nothing about what the work cost to do.
     billing: {

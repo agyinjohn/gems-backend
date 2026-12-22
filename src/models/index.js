@@ -1933,6 +1933,20 @@ const projectMilestoneSchema = new Schema({
   billable_amount: { type: Number, default: 0 },
   // Set once the stage has been billed, so it can't be certified twice.
   billed_invoice_id: { type: Schema.Types.ObjectId, ref: 'Invoice' },
+  // The client's sign-off, asked for by the office and given on their link.
+  signoff: {
+    status:       { type: String, enum: ['requested', 'approved', 'changes'] },
+    requested_at: Date,
+    requested_by: { type: Schema.Types.ObjectId, ref: 'User' },
+    requested_by_name: String,
+    note:         { type: String, maxlength: 2000 },   // what the office asks them to look at
+    decided_at:   Date,
+    client_name:  { type: String, maxlength: 120 },     // who signed, as they typed it
+    client_note:  { type: String, maxlength: 2000 },
+    history: [{
+      _id: false, status: String, at: Date, by: String, note: String,
+    }],
+  },
 }, { timestamps: true });
 projectMilestoneSchema.index({ tenant_id: 1, project_id: 1, sequence: 1 });
 
@@ -2021,6 +2035,27 @@ const projectReleaseSchema = new Schema({
   created_by:  { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 projectReleaseSchema.index({ tenant_id: 1, project_id: 1, name: 1 }, { unique: true });
+
+// What a client asked for on their project link: a bug, a change, or a
+// question. The office turns one into a task, or declines it with a reason.
+const projectClientRequestSchema = new Schema({
+  tenant_id:   { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  project_id:  { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  number:      { type: Number, required: true },
+  kind:        { type: String, enum: ['bug', 'change', 'question'], default: 'change' },
+  title:       { type: String, required: true, maxlength: 200 },
+  details:     { type: String, maxlength: 4000, default: '' },
+  urgent:      { type: Boolean, default: false },
+  client_name: { type: String, maxlength: 120, default: '' },
+  status:      { type: String, enum: ['new', 'accepted', 'declined', 'answered'], default: 'new' },
+  task_id:     { type: Schema.Types.ObjectId, ref: 'ProjectTask', default: null },
+  reply:       { type: String, maxlength: 2000, default: '' },   // shown to the client
+  decided_by:  { type: Schema.Types.ObjectId, ref: 'User' },
+  decided_by_name: String,
+  decided_at:  Date,
+}, { timestamps: true });
+projectClientRequestSchema.index({ project_id: 1, number: 1 }, { unique: true });
+projectClientRequestSchema.index({ tenant_id: 1, project_id: 1, status: 1 });
 
 // Risks (what might go wrong) and issues (what has gone wrong) on a project,
 // each with someone who owns it and what is being done about it.
@@ -2691,7 +2726,7 @@ const allSchemas = [
   payoutMethodSchema, payoutSchema,
   smsPurchaseSchema, smsTemplateSchema, smsMessageSchema,
   emailTemplateSchema, emailMessageSchema,
-  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectSprintSchema, projectReleaseSchema, projectRiskSchema, projectTemplateSchema, projectVariationSchema, projectTimeLogSchema,
+  projectSchema, projectMilestoneSchema, projectTaskSchema, projectTaskActivitySchema, projectTimerSchema, projectSprintSchema, projectReleaseSchema, projectRiskSchema, projectTemplateSchema, projectClientRequestSchema, projectVariationSchema, projectTimeLogSchema,
   projectDiarySchema, projectDocumentSchema, projectBaselineSchema, projectEotClaimSchema,
   projectMessageSchema, projectReportSchema, workTaskSchema,
   contractSchema, contractDocumentSchema, contractNoteSchema,
@@ -2780,6 +2815,7 @@ module.exports = {
   ProjectSprint:         mongoose.model('ProjectSprint', projectSprintSchema),
   ProjectRelease:        mongoose.model('ProjectRelease', projectReleaseSchema),
   ProjectRisk:           mongoose.model('ProjectRisk', projectRiskSchema),
+  ProjectClientRequest:  mongoose.model('ProjectClientRequest', projectClientRequestSchema),
   ProjectTemplate:       mongoose.model('ProjectTemplate', projectTemplateSchema),
   ProjectVariation:      mongoose.model('ProjectVariation', projectVariationSchema),
   ProjectTimeLog:        mongoose.model('ProjectTimeLog', projectTimeLogSchema),

@@ -1,6 +1,6 @@
 const {
   Project, ProjectMilestone, ProjectTask, ProjectVariation, ProjectTimeLog,
-  ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectRisk, ProjectTemplate, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
+  ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectRisk, ProjectTemplate, ProjectClientRequest, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
   Customer, Employee, Expense, PurchaseOrder, Invoice, RecurringInvoice,
 } = require('../models');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -412,6 +412,7 @@ const remove = async (req, res) => {
     ProjectSprint.deleteMany(filter),
     ProjectRelease.deleteMany(filter),
     ProjectRisk.deleteMany(filter),
+    ProjectClientRequest.deleteMany(filter),
     ProjectVariation.deleteMany(filter),
     ProjectTimeLog.deleteMany(filter),
     // Everything else the project owns. Left behind these become rows keyed to
@@ -2343,6 +2344,7 @@ module.exports = {
   listTime, logTime, removeTime,
   billing, createProgressInvoice, invoiceHours, setRetainer, stopRetainer, billRetainerOverage, releaseRetention, certificate, listTypes,
   trackLink, revokeTrackLink, shareDocument, listMessages, postMessage,
+  readTaskInput, logActivity, tellAssignee,
   setBaseline, listBaselines, schedule, cashflow,
   eotAnalysis, listEot, createEot, updateEot, decideEot, removeEot,
   listDiary, saveDiary, removeDiary,
