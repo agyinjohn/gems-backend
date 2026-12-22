@@ -8,6 +8,8 @@ const { clearCustomerDisplayByOrderId, setPaidDisplayFlash } = require('./posDis
 const { resolveUnitPrice } = require('./pricingService');
 const { stockLines, shortageFor } = require('./stockService');
 const { adjustBranchStock } = require('../utils/branchStock');
+const lots = require('./lotService');
+const mongoose = require('mongoose');
 
 async function getOpenShift(tenantId, userId, branchId) {
   const filter = { tenant_id: tenantId, opened_by: userId, status: 'open' };
@@ -93,13 +95,34 @@ async function completePosSale({
     const { unit_price } = resolveUnitPrice({ product: p, proposed: item.unit_price });
     const total = Math.round(unit_price * item.quantity * 100) / 100;
     subtotal += total;
-    enrichedItems.push({ product_id: p._id, product_name: p.name, quantity: item.quantity, unit_price, total, item_type: p.item_type || 'product' });
+    // Which units, for a product kept by serial number.
+    const serials = await lots.checkOutgoing(tenantId, p, item.quantity, item.serials, branchId);
+    enrichedItems.push({ product_id: p._id, product_name: p.name, quantity: item.quantity, unit_price, total, item_type: p.item_type || 'product', ...(serials.length ? { serials } : {}), _product: p });
   }
 
   const orderNumber = `POS-${Date.now()}-${Math.floor(Math.random() * 100)}`;
   const computedTax = taxRate > 0 ? Math.round(subtotal * taxRate / 100 * 100) / 100 : 0;
   const grandTotal = subtotal + computedTax;
-  const order = await Order.create({
+
+  // Claim the units before the sale is written, so two tills cannot sell one.
+  const orderId = new mongoose.Types.ObjectId();
+  const claimed = [];
+  const releaseAll = () => Promise.all(claimed.map((c) => lots.releaseSold({ tenantId, productId: c.productId, serials: c.serials })));
+  for (const item of enrichedItems) {
+    if (!item.serials) continue;
+    const missed = await lots.markSold({ tenantId, product: item._product, serials: item.serials, order: { _id: orderId, order_number: orderNumber, customer_name: customer_name || 'Walk-in Customer', customer_phone: customer_phone || '' } });
+    claimed.push({ productId: item.product_id, serials: item.serials.filter((s) => !missed.includes(s)) });
+    if (missed.length) {
+      await releaseAll();
+      throw Object.assign(new Error(`${item.product_name} ${missed.join(', ')} was sold a moment ago.`), { status: 409 });
+    }
+  }
+  for (const item of enrichedItems) delete item._product;
+
+  let order;
+  try {
+  order = await Order.create({
+    _id: orderId,
     tenant_id: tenantId,
     branch_id: branchId || null,
     shift_id: shift_id || null,
@@ -120,6 +143,10 @@ async function completePosSale({
     items: enrichedItems,
     created_by: userId,
   });
+  } catch (err) {
+    await releaseAll();
+    throw err;
+  }
 
   for (const item of enrichedItems) {
     const isBundle = item.item_type === 'bundle';
@@ -143,8 +170,9 @@ async function completePosSale({
         }
       }
       await adjustBranchStock(Product, line.product_id, branchId, -line.quantity);
-      await StockMovement.create({
+      const movement = await StockMovement.create({
         tenant_id: tenantId,
+        branch_id: branchId || null,
         product_id: line.product_id,
         type: 'sale',
         quantity: -line.quantity,
@@ -153,8 +181,10 @@ async function completePosSale({
         order_id: order._id,
         shift_id: shift_id || null,
         ...(isBundle ? { notes: `Bundle: ${sold.name}` } : {}),
+        ...(!isBundle && item.serials ? { serials: item.serials } : {}),
         created_by: userId,
       });
+      await lots.onSale(movement, branchId);
     }
   }
 
@@ -251,7 +281,7 @@ async function fulfillPosPaystackOrder({ tenantId, orderId, reference, userId, b
     tenantId: pending.tenant_id,
     userId: userId || pending.created_by,
     branchId: branchId ?? pending.branch_id,
-    items: pending.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })),
+    items: pending.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity, serials: i.serials })),
     payment_method: paymentMethod,
     payment_ref: reference,
     customer_name: pending.customer_name,

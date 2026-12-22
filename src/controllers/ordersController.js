@@ -14,6 +14,7 @@ const { stockLines, shortageFor } = require('../services/stockService');
 const { SHOP_TYPES, shopFilter, isShopItem } = require('../services/offeringService');
 const variants = require('../services/variantService');
 const { searchPattern } = require('../utils/searchPattern');
+const lots = require('../services/lotService');
 
 const generateOrderNumber = () => `ORD-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
@@ -37,7 +38,7 @@ async function deductItemStock({ item, tenantId, branchId, orderNumber, createdB
     }
     await adjustBranchStock(Product, line.product_id, branchId, -line.quantity);
 
-    await StockMovement.create({
+    const movement = await StockMovement.create({
       tenant_id:  tenantId,
       branch_id:  branchId,
       product_id: line.product_id,
@@ -50,6 +51,7 @@ async function deductItemStock({ item, tenantId, branchId, orderNumber, createdB
       ...(isBundle ? { notes: `Bundle: ${sold.name}` } : {}),
       created_by: createdBy,
     });
+    await lots.onSale(movement, branchId);
   }
 }
 

@@ -998,6 +998,158 @@ async function main() {
   ok('the history, newest first, with voids marked', r.data.entries.length === 8 && r.data.entries[0].kind === 'return' && r.data.entries.find((e) => e.id === fuel.id).voided === true, r.data.entries.map((e) => e.kind).join());
   r = await api('PUT', `/petty-cash/${box.id}`, accountant.token, { is_active: false });
   ok('an empty box can be closed', r.success && r.data.is_active === false);
+
+  // ── Batches and expiry ─────────────────────────────────────────────────────
+  console.log('\n# Batches');
+  const inDays = (n) => new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+  r = await api('POST', '/products', owner.token, { name: 'Fresh Milk', sku: 'MILK1', price: 12, cost_price: 4, stock_qty: 0, track_batches: true });
+  const milk = r.data;
+  ok('a product can be kept by batch', r.success && milk.track_batches === true, JSON.stringify(r).slice(0, 200));
+  r = await api('POST', `/products/${milk.id || milk._id}/adjust-stock`, owner.token, { quantity: 10, notes: 'in' });
+  const milkId = milk.id || milk._id;
+  ok('stock in without an expiry is refused', r.status === 400 && /expiry/.test(r.message), JSON.stringify(r));
+  r = await api('POST', `/products/${milkId}/adjust-stock`, owner.token, { quantity: 10, batch_number: 'A1', expiry_date: inDays(60), cost_price: 4 });
+  ok('batch A1 in, 60 days to go', r.success, r.message);
+  r = await api('POST', `/products/${milkId}/adjust-stock`, owner.token, { quantity: 5, batch_number: 'B1', expiry_date: inDays(10), cost_price: 4 });
+  ok('batch B1 in, 10 days to go', r.success, r.message);
+  r = await api('POST', `/products/${milkId}/adjust-stock`, owner.token, { quantity: 2, batch_number: 'B1', expiry_date: inDays(10), cost_price: 4 });
+  ok('more of the same batch joins it', r.success && (await M.StockBatch.countDocuments({ tenant_id: T, product_id: milkId, batch_number: 'B1' })) === 1 && (await M.StockBatch.findOne({ tenant_id: T, batch_number: 'B1' }).lean()).remaining_qty === 7);
+  const milkPo = await M.PurchaseOrder.create({ tenant_id: T, branch_id: abena.branch._id, po_number: 'PO-MILK-1', supplier_id: ghacem._id, status: 'approved', items: [{ product_id: milkId, product_name: 'Fresh Milk', quantity_ordered: 6, unit_cost: 3.5, total: 21 }], total_cost: 21 });
+  r = await api('POST', `/purchase-orders/${milkPo._id}/receive`, owner.token, { items: [{ _id: String(milkPo.items[0]._id), receive_qty: 6 }] });
+  ok('receiving a batch-kept product needs its expiry', r.status === 400 && /expiry/.test(r.message), JSON.stringify(r));
+  r = await api('POST', `/purchase-orders/${milkPo._id}/receive`, owner.token, { items: [{ _id: String(milkPo.items[0]._id), receive_qty: 6, batch_number: 'C1', expiry_date: inDays(5) }] });
+  ok('received batch C1, 5 days to go', r.success, r.message);
+  const batchC1 = await M.StockBatch.findOne({ tenant_id: T, batch_number: 'C1' }).lean();
+  ok("…with its supplier, cost and order", batchC1.remaining_qty === 6 && batchC1.cost_price === 3.5 && batchC1.supplier_name === "Ghacem Ltd" && batchC1.reference === "PO-MILK-1" && String(batchC1.branch_id) === String(abena.branch._id));
+
+  r = await api('GET', '/inventory/batches?within=30', manager.token);
+  ok('expiring within 30 days: C1 then B1, not A1', r.success && r.data.map((b) => b.batch_number).join() === 'C1,B1' && r.data[0].status === 'critical' && r.data[1].status === 'warning', JSON.stringify(r.data?.map((b) => [b.batch_number, b.status])));
+  ok('…valued at cost', r.summary.expiring === 2 && r.summary.expiring_value === 6 * 3.5 + 7 * 4, JSON.stringify(r.summary));
+  r = await api('GET', '/inventory/batches', clerk.token);
+  ok('sales staff do not see batches', r.status === 403);
+
+  r = await api('POST', '/pos/shifts/open', clerk.token, { opening_float: 0 });
+  ok('the till is open', r.success, r.message);
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: milkId, quantity: 8 }], payment_method: 'cash', amount_tendered: 200, customer_name: 'Akua', customer_phone: '0241112222' });
+  ok('sold 8 milk', r.success, r.message);
+  const milkSale = r.data?.order || r.data;
+  const left = async () => Object.fromEntries((await M.StockBatch.find({ tenant_id: T, product_id: milkId }).lean()).map((b) => [b.batch_number, b.remaining_qty]));
+  let lb = await left();
+  ok('first to expire goes first: all 6 of C1, then 2 of B1', lb.C1 === 0 && lb.B1 === 5 && lb.A1 === 10, JSON.stringify(lb));
+  const saleMove = await M.StockMovement.findOne({ tenant_id: T, product_id: milkId, type: 'sale' }).lean();
+  ok('the sale records which batches it took', saleMove.batches.length === 2 && saleMove.batches[0].batch_number === 'C1' && saleMove.batches[0].qty === 6 && String(saleMove.branch_id) === String(abena.branch._id), JSON.stringify(saleMove.batches));
+  r = await api('POST', '/pos/refund', clerk.token, { order_number: milkSale.order_number, items: [{ product_id: String(milkId), quantity: 3 }] });
+  lb = await left();
+  ok('a refund of 3 goes back where it came from: 2 to B1, 1 to C1', r.success && lb.B1 === 7 && lb.C1 === 1, `${r.message} ${JSON.stringify(lb)}`);
+  r = await api('GET', `/inventory/batches/${batchC1._id}/trace`, owner.token);
+  ok('a recall of C1 finds who bought it', r.success && r.data.sold === 6 && r.data.movements.some((m) => m.type === 'sale' && m.customer_name === 'Akua' && m.customer_phone === '0241112222'), JSON.stringify(r.data?.movements));
+
+  r = await api('POST', `/products/${milkId}/adjust-stock`, owner.token, { quantity: 2, batch_number: 'OLD', expiry_date: inDays(-3), cost_price: 4 });
+  ok('an already expired batch can be recorded', r.success, r.message);
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: milkId, quantity: 2 }], payment_method: 'cash', amount_tendered: 200 });
+  lb = await left();
+  ok('expired stock is never sold first: C1 then B1, OLD untouched', r.success && lb.OLD === 2 && lb.C1 === 0 && lb.B1 === 6, JSON.stringify(lb));
+  r = await api('GET', '/inventory/expiry?days=30', manager.token);
+  ok('the expiry list counts only what is left', r.success && r.data.find((b) => b.batch_number === 'OLD')?.status === 'expired' && r.data.find((b) => b.batch_number === 'B1')?.quantity === 6 && !r.data.some((b) => b.batch_number === 'C1'), JSON.stringify(r.data?.map((b) => [b.batch_number, b.quantity])));
+
+  const oldBatch = await M.StockBatch.findOne({ tenant_id: T, batch_number: 'OLD' }).lean();
+  const stockBefore = (await M.Product.findById(milkId).lean()).stock_qty;
+  const lossBefore = await balanceOf('5900');
+  r = await api('POST', `/inventory/batches/${oldBatch._id}/write-off`, clerk.token, {});
+  ok('sales staff cannot write stock off', r.status === 403);
+  r = await api('POST', `/inventory/batches/${oldBatch._id}/write-off`, manager.token, { qty: 5 });
+  ok('cannot write off more than is left', r.status === 409);
+  r = await api('POST', `/inventory/batches/${oldBatch._id}/write-off`, manager.token, {});
+  ok('the expired batch is written off', r.success && r.data.qty === 2 && r.data.value === 8 && r.data.posted, JSON.stringify(r));
+  ok('…stock down by 2, the loss in the books at cost', (await M.Product.findById(milkId).lean()).stock_qty === stockBefore - 2 && (await balanceOf('5900')) === lossBefore + 8, `${(await M.Product.findById(milkId).lean()).stock_qty} ${await balanceOf('5900')}`);
+  ok('…with the reason on the movement', !!(await M.StockMovement.findOne({ tenant_id: T, product_id: milkId, notes: /Written off from batch OLD: Expired/ })));
+
+  r = await api('POST', '/inventory/transfer', owner.token, { product_id: milkId, from_branch_id: String(abena.branch._id), to_branch_id: String(kumasi._id), quantity: 3 });
+  const atKumasi = await M.StockBatch.find({ tenant_id: T, product_id: milkId, branch_id: kumasi._id }).lean();
+  lb = await left();
+  ok('a transfer carries its batches: 3 of B1 to Kumasi', r.success && atKumasi.length === 1 && atKumasi[0].batch_number === 'B1' && atKumasi[0].remaining_qty === 3, `${r.message} ${JSON.stringify(atKumasi)}`);
+
+  const lotsSvc = require(path.join(ROOT, 'src/services/lotService'));
+  const warned = await lotsSvc.warnExpiring();
+  ok('the near-expiry check tells the business once', warned >= 1 && (await lotsSvc.warnExpiring()) === 0 && !!(await M.StockBatch.findOne({ tenant_id: T, batch_number: 'B1', warned_at: { $ne: null } })));
+
+  // Backfill: an old dated delivery with no batch becomes one, up to what is on the shelf.
+  const legacy = await M.Product.create({ tenant_id: T, name: 'Old Yoghurt', slug: 'old-yoghurt', sku: 'YOG', price: 5, stock_qty: 4, branch_stock: [{ branch_id: abena.branch._id, qty: 4 }] });
+  await M.StockMovement.create({ tenant_id: T, branch_id: abena.branch._id, product_id: legacy._id, type: 'purchase', quantity: 10, batch_number: 'Y1', expiry_date: new Date(Date.now() + 20 * DAY), createdAt: new Date(Date.now() - 9 * DAY) });
+  await M.StockMovement.create({ tenant_id: T, branch_id: abena.branch._id, product_id: legacy._id, type: 'purchase', quantity: 3, batch_number: 'Y2', expiry_date: new Date(Date.now() + 40 * DAY), createdAt: new Date(Date.now() - 2 * DAY) });
+  const backfill = require(path.join(ROOT, 'src/config/backfillBatches'));
+  const quiet = () => {};
+  const dry = await backfill.run({ apply: false, tenant: String(T), log: quiet });
+  ok('backfill dry run changes nothing', dry.made === 2 && dry.units === 4 && !(await M.StockBatch.exists({ product_id: legacy._id })), JSON.stringify(dry));
+  await backfill.run({ apply: true, tenant: String(T), log: quiet });
+  const yb = Object.fromEntries((await M.StockBatch.find({ product_id: legacy._id }).lean()).map((b) => [b.batch_number, b.remaining_qty]));
+  ok('…newest deliveries are what is left: 3 of Y2, 1 of Y1', yb.Y2 === 3 && yb.Y1 === 1, JSON.stringify(yb));
+  ok('…and running it again makes nothing', (await backfill.run({ apply: true, tenant: String(T), log: quiet })).made === 0);
+
+  // ── Serial numbers and warranty ────────────────────────────────────────────
+  console.log('\n# Serials');
+  r = await api('POST', '/products', owner.token, { name: 'Tecno Phone', sku: 'TEC1', price: 900, cost_price: 600, stock_qty: 0, track_serials: true, warranty_months: 12 });
+  const phoneId = r.data.id || r.data._id;
+  ok('a product can keep serial numbers and a warranty', r.success && r.data.track_serials && r.data.warranty_months === 12);
+  r = await api('POST', `/products/${phoneId}/adjust-stock`, owner.token, { quantity: 2 });
+  ok('stock in needs a serial per unit', r.status === 400 && /2 serial numbers/.test(r.message), r.message);
+  r = await api('POST', `/products/${phoneId}/adjust-stock`, owner.token, { quantity: 2, serials: ['IMEI-1', 'IMEI-1'] });
+  ok('a serial listed twice is refused', r.status === 400 && /twice/.test(r.message));
+  r = await api('POST', `/products/${phoneId}/adjust-stock`, owner.token, { quantity: 3, serials: 'IMEI-1\nIMEI-2, IMEI-3' });
+  ok('three phones in, serials one per line or comma', r.success && (await M.StockSerial.countDocuments({ tenant_id: T, product_id: phoneId, status: 'in_stock' })) === 3, r.message);
+  r = await api('POST', `/products/${phoneId}/adjust-stock`, owner.token, { quantity: 1, serials: ['IMEI-2'] });
+  ok('a serial already on record is refused', r.status === 400 && /Already recorded/.test(r.message));
+
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: phoneId, quantity: 1 }], payment_method: 'cash', amount_tendered: 900 });
+  ok('the till asks which phone', r.status === 400 && /serial number/.test(r.message), r.message);
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: phoneId, quantity: 1, serials: ['NOPE'] }], payment_method: 'cash', amount_tendered: 900 });
+  ok('an unknown serial is refused when every unit has one', r.status === 400 && /not in stock/.test(r.message), r.message);
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: phoneId, quantity: 1, serials: ['IMEI-1'] }], payment_method: 'cash', amount_tendered: 900, customer_name: 'Kofi', customer_phone: '0209998888' });
+  const phoneSale = r.data?.order || r.data;
+  ok('sold IMEI-1', r.success, r.message);
+  const u1 = await M.StockSerial.findOne({ tenant_id: T, serial: 'IMEI-1' }).lean();
+  const months = u1.warranty_until ? (u1.warranty_until.getUTCFullYear() - new Date().getUTCFullYear()) * 12 + u1.warranty_until.getUTCMonth() - new Date().getUTCMonth() : 0;
+  ok('…marked sold to Kofi with a 12-month warranty', u1.status === 'sold' && u1.customer_name === 'Kofi' && u1.order_number === phoneSale.order_number && months === 12, JSON.stringify(u1));
+  ok('…and the order line names it', (await M.Order.findOne({ order_number: phoneSale.order_number }).lean()).items[0].serials[0] === 'IMEI-1');
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: phoneId, quantity: 1, serials: ['IMEI-1'] }], payment_method: 'cash', amount_tendered: 900 });
+  ok('the same phone cannot be sold twice', r.status === 400 && /already been sold/.test(r.message), r.message);
+
+  r = await api('GET', '/serials/lookup?serial=imei-1', clerk.token);
+  ok('the counter looks up a warranty by serial', r.success && r.data[0].warranty === 'active' && r.data[0].customer_name === 'Kofi' && r.data[0].product_name === 'Tecno Phone', JSON.stringify(r).slice(0, 300));
+  r = await api('POST', `/serials/${u1._id}/events`, clerk.token, { event: 'warranty_claim' });
+  ok('a claim needs a note', r.status === 400);
+  r = await api('POST', `/serials/${u1._id}/events`, clerk.token, { event: 'warranty_claim', note: 'Screen flickers' });
+  ok('a warranty claim is logged on the unit', r.success && r.data.history[0].event === 'warranty_claim' && r.data.history[0].by_name === 'Yaa');
+  ok('another business cannot see it', (await api('GET', '/serials/lookup?serial=IMEI-1', otherOwner.token)).status === 404);
+  r = await api('POST', '/pos/refund', clerk.token, { order_number: phoneSale.order_number });
+  const u1b = await M.StockSerial.findOne({ tenant_id: T, serial: 'IMEI-1' }).lean();
+  ok('a refund puts the phone back in stock', r.success && u1b.status === 'in_stock' && !u1b.order_id && u1b.history.at(-1).event === 'returned', `${r.message} ${u1b.status}`);
+  r = await api('GET', `/serials?product_id=${phoneId}&status=in_stock`, manager.token);
+  ok('units in stock are listed', r.success && r.data.length === 3);
+
+  r = await api('POST', '/orders', clerk.token, { customer_name: 'Esi Online', items: [{ product_id: phoneId, quantity: 2 }], payment_status: 'paid', payment_method: 'cash' });
+  const phoneOrder = r.data;
+  ok('an order taken without serials', r.success, r.message);
+  r = await api('POST', `/orders/${phoneOrder._id || phoneOrder.id}/serials`, clerk.token, { product_id: phoneId, serials: ['IMEI-2', 'IMEI-3', 'IMEI-1'] });
+  ok('cannot name more units than the line has', r.status === 400 && /Only 2/.test(r.message), r.message);
+  r = await api('POST', `/orders/${phoneOrder._id || phoneOrder.id}/serials`, clerk.token, { product_id: phoneId, serials: ['IMEI-2'] });
+  ok('the units are named afterwards, one at a time', r.success && (await M.StockSerial.findOne({ serial: 'IMEI-2' }).lean()).customer_name === 'Esi Online');
+  r = await api('POST', `/orders/${phoneOrder._id || phoneOrder.id}/serials`, clerk.token, { product_id: phoneId, serials: ['IMEI-3'] });
+  r = await api('POST', `/orders/${phoneOrder._id || phoneOrder.id}/serials`, clerk.token, { product_id: phoneId, serials: ['IMEI-1'] });
+  ok('…until every one has its serial', r.status === 400 && /already has its serial/.test(r.message), r.message);
+
+  // Turning serials on for a product already on the shelf.
+  const radio = await M.Product.create({ tenant_id: T, name: 'Radio', slug: 'radio', sku: 'RAD', price: 50, stock_qty: 2, branch_stock: [{ branch_id: abena.branch._id, qty: 2 }] });
+  r = await api('PUT', `/products/${radio._id}`, owner.token, { track_serials: true, warranty_months: 6 });
+  ok('serials can be turned on later', r.success && r.data.track_serials === true && r.data.warranty_months === 6, JSON.stringify(r).slice(0, 200));
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: String(radio._id), quantity: 1, serials: ['R-OLD-1'] }], payment_method: 'cash', amount_tendered: 50 });
+  ok('stock from before can be named as it sells', r.success && (await M.StockSerial.findOne({ serial: 'R-OLD-1' }).lean()).status === 'sold', r.message);
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: String(radio._id), quantity: 1, serials: ['R-OLD-2'] }], payment_method: 'cash', amount_tendered: 50 });
+  ok('…but not more than there was', r.success);
+  r = await api('POST', `/products/${radio._id}/adjust-stock`, owner.token, { quantity: 1, serials: ['R-NEW-1'] });
+  ok('a new radio comes in with its serial', r.success, r.message);
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: String(radio._id), quantity: 1, serials: ['R-OLD-3'] }], payment_method: 'cash', amount_tendered: 50 });
+  ok('…once every unit on the shelf has a serial, an unknown one is refused', r.status === 400 && /not in stock/.test(r.message), r.message);
 }
 
 main()

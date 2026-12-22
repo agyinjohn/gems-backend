@@ -449,6 +449,11 @@ const productSchema = new Schema({
   low_stock_threshold: { type: Number, default: 10 },
   // Who it is normally bought from; set when a suggested order is made.
   preferred_supplier_id: { type: Schema.Types.ObjectId, ref: 'Supplier', default: null },
+  // Kept by batch with an expiry date (food, drugs, cosmetics), and/or one by
+  // one by serial number (phones, appliances), with a warranty from the sale.
+  track_batches:   { type: Boolean, default: false },
+  track_serials:   { type: Boolean, default: false },
+  warranty_months: { type: Number, default: 0 },
   unit:                { type: String, default: 'piece' },
   images:              [String],
   // Values for the custom fields the item's category defines. The category
@@ -562,6 +567,9 @@ const stockMovementSchema = new Schema({
   // Stock-in context (purchase / adjustment)
   batch_number: { type: String, default: '' },
   supplier_name:{ type: String, default: '' },
+  // Which batches a sale or write-off took from, so a recall can be traced.
+  batches:      { type: [{ _id: false, batch_id: Schema.Types.ObjectId, batch_number: String, expiry_date: Date, qty: Number }], default: undefined },
+  serials:      { type: [String], default: undefined },
   cost_price:   { type: Number, default: null },   // unit cost at time of receipt
   expiry_date:  { type: Date, default: null },
   purchase_order_id: { type: Schema.Types.ObjectId, ref: 'PurchaseOrder' },
@@ -627,6 +635,8 @@ const orderItemSchema = new Schema({
   unit_price:   { type: Number, required: true },
   total:        { type: Number, required: true },
   refunded_qty: { type: Number, default: 0 },
+  // Serial numbers of the units sold on this line, when the product has them.
+  serials:      { type: [String], default: undefined },
   // Snapshot of the catalog item type at the time of sale so fulfillment
   // logic knows whether to deduct stock without re-fetching the product.
   item_type:    { type: String, enum: ['product', 'service', 'bundle'], default: 'product' },

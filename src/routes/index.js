@@ -18,6 +18,7 @@ const { StoreBanner } = require('../models');
 const orders = require('../controllers/ordersController');
 const { deductItemStock } = require('../controllers/ordersController');
 const { availableQty } = require('../services/stockService');
+const lots = require('../services/lotService');
 const { isShopItem } = require('../services/offeringService');
 const variantService = require('../services/variantService');
 const productReviews = require('../controllers/reviewController');
@@ -398,33 +399,23 @@ router.post('/products/:id/adjust-stock', authenticate, requireTenant, authorize
 router.get('/products/:id/movements', authenticate, requireTenant, inventory.getStockMovements);
 router.get('/stock-movements', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant'), inventory.getAllStockMovements);
 
+// Batches still holding stock that expire within `days` (or have expired), as
+// the inventory page's expiry list has always read it.
 router.get('/inventory/expiry', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant'), async (req, res) => {
   const days = parseInt(req.query.days) || 30;
-  const now = new Date();
-  const cutoff = new Date(now.getTime() + days * 86400000);
-  const movements = await StockMovement.find({
-    tenant_id: req.tenant_id,
-    expiry_date: { $ne: null, $lte: cutoff },
-    quantity: { $gt: 0 },
-  }).populate('product_id', 'name sku unit').sort({ expiry_date: 1 });
-  const data = movements
-    .filter(m => m.product_id)
-    .map(m => {
-      const daysLeft = Math.ceil((new Date(m.expiry_date).getTime() - now.getTime()) / 86400000);
-      return {
-        id: m._id,
-        product_name: m.product_id?.name,
-        sku: m.product_id?.sku,
-        unit: m.product_id?.unit,
-        batch_number: m.batch_number,
-        quantity: m.quantity,
-        expiry_date: m.expiry_date,
-        days_left: daysLeft,
-        status: daysLeft <= 0 ? 'expired' : daysLeft <= 7 ? 'critical' : daysLeft <= 30 ? 'warning' : 'ok',
-      };
-    });
-  res.json({ success: true, data });
+  const rows = await lots.listBatches(req.tenant_id, { within: days, branchId: req.user.branch_id && !['business_owner','accountant'].includes(req.user.role) ? req.user.branch_id : null });
+  res.json({ success: true, data: rows.map((b) => ({ ...b, quantity: b.remaining_qty })) });
 });
+
+const lotCtl = require('../controllers/lotController');
+const stockKeepers = authorize('business_owner','branch_manager','warehouse_staff','accountant');
+router.get('/inventory/batches', authenticate, requireTenant, stockKeepers, lotCtl.listBatches);
+router.get('/inventory/batches/:id/trace', authenticate, requireTenant, stockKeepers, lotCtl.traceBatch);
+router.post('/inventory/batches/:id/write-off', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.writeOff);
+router.get('/serials', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.listSerials);
+router.get('/serials/lookup', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.lookup);
+router.post('/serials/:id/events', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','sales_staff'), lotCtl.addEvent);
+router.post('/orders/:id/serials', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','sales_staff'), lotCtl.assignToOrder);
 
 router.get('/inventory/transfers', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), async (req, res) => {
   const { from, to, limit = 100 } = req.query;
@@ -477,7 +468,7 @@ router.post('/inventory/transfer', authenticate, requireTenant, authorize('busin
 
   // Deduct from source branch
   await adjustBranchStock(Product, source._id, fromBranch._id, -qty);
-  await StockMovement.create({
+  const outMove = await StockMovement.create({
     tenant_id:  req.tenant_id,
     branch_id:  fromBranch._id,
     product_id: source._id,
@@ -488,6 +479,12 @@ router.post('/inventory/transfer', authenticate, requireTenant, authorize('busin
     notes:      `Transfer out to ${toBranch.name}${notes ? ` — ${notes}` : ''}`,
     created_by: req.user._id,
   });
+
+  // The batches go with the stock, soonest expiry first.
+  const carried = await lots.onSale(outMove, fromBranch._id);
+  for (const b of carried) {
+    await lots.receive({ tenantId: req.tenant_id, productId: source._id, branchId: toBranch._id, qty: b.qty, batch: { batch_number: b.batch_number, expiry_date: b.expiry_date }, reference: ref });
+  }
 
   // Add to destination branch
   await adjustBranchStock(Product, source._id, toBranch._id, qty);
@@ -695,6 +692,9 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
     refundedItems.push({ product_id: p._id, product_name: orderItem.product_name, quantity: qty, amount: lineTotal });
 
     await adjustBranchStock(Product, p._id, order.branch_id, qty);
+    // Back into the batches it came from, and the units back on the shelf.
+    const backTo = await lots.onReturn({ tenantId: req.tenant_id, orderId: order._id, productId: p._id, qty });
+    const unitsBack = await lots.markReturned({ tenantId: req.tenant_id, productId: p._id, orderId: order._id, qty, serials: line.serials, ref: `REF-${order.order_number}`, byName: req.user.name });
     await StockMovement.create({
       tenant_id: req.tenant_id,
       branch_id: order.branch_id || null,
@@ -704,6 +704,8 @@ router.post('/pos/refund', authenticate, requireTenant, requireFeature('pos'), p
       reference: `REF-${order.order_number}`,
       notes: reason || 'POS refund',
       created_by: req.user._id,
+      ...(backTo.length ? { batches: backTo } : {}),
+      ...(unitsBack.length ? { serials: unitsBack } : {}),
     });
   }
 

@@ -193,6 +193,23 @@ async function receiveGoods(tenantId, userId, id, items) {
   let receivedTotal = 0;
   let receivedAny = false;
 
+  // Check every line's batch and serial numbers before receiving any of them.
+  const lots = require('./lotService');
+  const prepared = new Map();
+  for (const item of items || []) {
+    const qty = parseInt(item.receive_qty, 10) || 0;
+    if (qty <= 0) continue;
+    const line = po.items.find((i) => String(i._id) === String(item._id || item.id));
+    if (!line) continue;
+    const product = await Product.findOne({ _id: line.product_id, tenant_id: tenantId });
+    if (!product) continue;
+    prepared.set(item, {
+      batch: lots.batchFields(product, item),
+      serials: await lots.checkIncoming(tenantId, product, qty, item.serials),
+      product,
+    });
+  }
+
   for (const item of items || []) {
     const qty = parseInt(item.receive_qty, 10) || 0;
     if (qty <= 0) continue;
@@ -234,6 +251,13 @@ async function receiveGoods(tenantId, userId, id, items) {
       notes:             `Received against PO ${po.po_number}`,
       created_by:        userId,
     });
+    const prep = prepared.get(item);
+    if (prep?.batch) {
+      await lots.receive({ tenantId, productId: line.product_id, branchId: po.branch_id || null, qty, batch: prep.batch, cost: line.unit_cost || null, supplierName: po.supplier_id?.name || '', reference: po.po_number });
+    }
+    if (prep?.serials.length) {
+      await lots.addIncoming({ tenantId, product: prep.product, branchId: po.branch_id || null, serials: prep.serials, cost: line.unit_cost || null, reference: po.po_number });
+    }
   }
 
   if (!receivedAny) throw httpError('Enter at least one quantity to receive.');

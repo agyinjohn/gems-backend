@@ -300,6 +300,60 @@ const pettyCashEntrySchema = new Schema({
 pettyCashEntrySchema.index({ tenant_id: 1, box_id: 1, date: -1, createdAt: -1 });
 withJson(pettyCashEntrySchema);
 
+// ── Stock batches and serial numbers ─────────────────────────────────────────
+// A batch is stock that arrived together with one expiry date: how much came
+// and how much is left. Sales take from the batch that expires first.
+const stockBatchSchema = new Schema({
+  tenant_id:     { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  product_id:    { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+  branch_id:     { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  batch_number:  { type: String, default: '' },
+  expiry_date:   { type: Date, default: null },
+  received_qty:  { type: Number, default: 0 },
+  remaining_qty: { type: Number, default: 0 },
+  cost_price:    { type: Number, default: null },
+  supplier_name: { type: String, default: '' },
+  reference:     { type: String, default: '' },     // the PO, transfer or adjustment it came in on
+  received_at:   { type: Date, default: Date.now },
+  warned_at:     { type: Date, default: null },     // when the business was told it is close to expiry
+}, { timestamps: true });
+stockBatchSchema.index({ tenant_id: 1, product_id: 1, branch_id: 1, remaining_qty: 1, expiry_date: 1 });
+stockBatchSchema.index({ tenant_id: 1, remaining_qty: 1, expiry_date: 1 });
+withJson(stockBatchSchema);
+
+// One unit of a product, known by its serial number, from arrival to sale and
+// any warranty work after.
+const stockSerialSchema = new Schema({
+  tenant_id:      { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  product_id:     { type: Schema.Types.ObjectId, ref: 'Product', required: true },
+  branch_id:      { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  serial:         { type: String, required: true, trim: true },
+  status:         { type: String, enum: ['in_stock', 'sold', 'written_off'], default: 'in_stock' },
+  cost_price:     { type: Number, default: null },
+  received_at:    { type: Date, default: Date.now },
+  received_ref:   { type: String, default: '' },
+  order_id:       { type: Schema.Types.ObjectId, ref: 'Order', default: null },
+  order_number:   { type: String, default: '' },
+  customer_id:    { type: Schema.Types.ObjectId, ref: 'Customer', default: null },
+  customer_name:  { type: String, default: '' },
+  customer_phone: { type: String, default: '' },
+  sold_at:        { type: Date, default: null },
+  warranty_until: { type: Date, default: null },
+  history: [{
+    _id: false,
+    at: { type: Date, default: Date.now },
+    event: { type: String, enum: ['received', 'sold', 'returned', 'transferred', 'warranty_claim', 'repaired', 'replaced', 'note', 'written_off'] },
+    note: { type: String, default: '' },
+    ref: { type: String, default: '' },
+    by_name: { type: String, default: '' },
+  }],
+}, { timestamps: true });
+stockSerialSchema.index({ tenant_id: 1, product_id: 1, serial: 1 }, { unique: true });
+stockSerialSchema.index({ tenant_id: 1, serial: 1 });
+stockSerialSchema.index({ tenant_id: 1, product_id: 1, status: 1, branch_id: 1 });
+stockSerialSchema.index({ tenant_id: 1, order_id: 1 });
+withJson(stockSerialSchema);
+
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
@@ -312,5 +366,7 @@ module.exports = {
   ImportLog:         mongoose.model('ImportLog', importLogSchema),
   PettyCashBox:      mongoose.model('PettyCashBox', pettyCashBoxSchema),
   PettyCashEntry:    mongoose.model('PettyCashEntry', pettyCashEntrySchema),
+  StockBatch:        mongoose.model('StockBatch', stockBatchSchema),
+  StockSerial:       mongoose.model('StockSerial', stockSerialSchema),
   withJson,
 };

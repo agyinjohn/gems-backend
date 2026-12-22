@@ -32,7 +32,7 @@ const RULES = [
   { prefixes: ['/insights'], pages: ['/insights'], legacy: ['reports.view'] },
 
   // ── Stock ────────────────────────────────────────────────────────────────
-  { prefixes: ['/products', '/product-info', '/stock-movements', '/inventory', '/categories', '/locations', '/asset-categories', '/assets'],
+  { prefixes: ['/products', '/product-info', '/stock-movements', '/inventory', '/serials', '/categories', '/locations', '/asset-categories', '/assets'],
     pages: ['/inventory', '/assets', '/service-catalog'],
     readPages: ['/pos', '/orders', '/procurement', '/store-settings', '/projects', '/jobs', '/contracts', '/crm', '/service-requests'],
     legacy: ['inventory.view'], action: 'inventory.manage' },

@@ -38,6 +38,8 @@ const EVENTS = {
   review_posted:            { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/reviews'],
     label: 'New product review', hint: 'A customer reviewed something they bought online.', email: false },
   // Stock
+  batch_expiring:           { category: 'stock', roles: ['business_owner', 'branch_manager', 'warehouse_staff'], pages: ['/inventory'],
+    label: 'Stock near expiry', hint: 'Batches that expire within 30 days, or have expired, once per batch.', email: true },
   low_stock:                { category: 'stock', roles: ['business_owner', 'branch_manager', 'warehouse_staff', 'procurement_officer'], pages: ['/inventory', '/procurement'],
     label: 'Low or out of stock', hint: 'Products at or below their reorder level, at most once an hour.', email: false },
   stock_transfer_in:        { category: 'stock', roles: ['branch_manager', 'warehouse_staff'], pages: ['/inventory'],
