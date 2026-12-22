@@ -64,9 +64,22 @@ async function completePosSale({
   paystack_settled = false,
   split_settled = false,
   subaccount_code = null,
+  // The till's own id for the sale. A second sale with the same id returns
+  // the first instead of selling again.
+  clientSaleId = null,
+  // A sale already made at a till with no connection: the goods are gone and
+  // the money is in the drawer, so nothing here may refuse it. What could not
+  // be checked at the time is written on the order and reported instead.
+  offline = false,
+  soldAt = null,
 }) {
+  if (clientSaleId) {
+    const done = await Order.findOne({ tenant_id: tenantId, client_sale_id: clientSaleId });
+    if (done) return { order: done, change: 0, amount_tendered: done.total, duplicate: true, notes: [] };
+  }
   let subtotal = 0;
   const enrichedItems = [];
+  const notes = [];
 
   // Fetch tenant tax rate
   const { Tenant } = require('../models');
@@ -88,11 +101,15 @@ async function completePosSale({
       }
     } else {
       const shortage = await shortageFor({ tenantId, product: p, quantity: item.quantity });
-      if (shortage) throw Object.assign(new Error(shortage), { status: 400 });
+      if (shortage && !offline) throw Object.assign(new Error(shortage), { status: 400 });
+      if (shortage) notes.push(`${shortage.replace(/\.$/, '')}: sold ${item.quantity} offline anyway.`);
     }
     // Open-price items are quoted at the till; everything else is priced from
     // the catalog and any price sent by the client is ignored.
     const { unit_price } = resolveUnitPrice({ product: p, proposed: item.unit_price });
+    if (offline && item.till_price !== undefined && Math.abs(Number(item.till_price) - unit_price) >= 0.005) {
+      notes.push(`${p.name}: the till charged ${Number(item.till_price).toFixed(2)} each; the price is now ${unit_price.toFixed(2)}.`);
+    }
     const total = Math.round(unit_price * item.quantity * 100) / 100;
     subtotal += total;
     // Which units, for a product kept by serial number.
@@ -100,7 +117,7 @@ async function completePosSale({
     enrichedItems.push({ product_id: p._id, product_name: p.name, quantity: item.quantity, unit_price, total, item_type: p.item_type || 'product', ...(serials.length ? { serials } : {}), _product: p });
   }
 
-  const orderNumber = `POS-${Date.now()}-${Math.floor(Math.random() * 100)}`;
+  const orderNumber = offline ? `POS-OFF-${clientSaleId}` : `POS-${Date.now()}-${Math.floor(Math.random() * 100)}`;
   const computedTax = taxRate > 0 ? Math.round(subtotal * taxRate / 100 * 100) / 100 : 0;
   const grandTotal = subtotal + computedTax;
 
@@ -127,6 +144,9 @@ async function completePosSale({
     branch_id: branchId || null,
     shift_id: shift_id || null,
     order_number: orderNumber,
+    ...(clientSaleId ? { client_sale_id: clientSaleId } : {}),
+    ...(offline ? { sold_offline: true, offline_note: notes.join(' ') } : {}),
+    ...(soldAt ? { createdAt: soldAt } : {}),
     customer_name: customer_name || 'Walk-in Customer',
     customer_phone: customer_phone || '',
     subtotal,
@@ -145,6 +165,11 @@ async function completePosSale({
   });
   } catch (err) {
     await releaseAll();
+    // The same sale arriving twice at once: the other one won, so this is it.
+    if (err.code === 11000 && clientSaleId) {
+      const done = await Order.findOne({ tenant_id: tenantId, client_sale_id: clientSaleId });
+      if (done) return { order: done, change: 0, amount_tendered: done.total, duplicate: true, notes: [] };
+    }
     throw err;
   }
 
@@ -196,9 +221,10 @@ async function completePosSale({
     method: payment_method || 'cash',
     status: 'success',
     payer_name: customer_name || 'Walk-in Customer',
-    description: `POS sale ${orderNumber}`,
+    description: `POS sale ${orderNumber}${offline ? ' (made offline)' : ''}`,
     source_id: order._id,
     recorded_by: userId,
+    ...(soldAt ? { createdAt: soldAt } : {}),
   });
 
   const { total: cogsTotal } = await costOfItems(tenantId, enrichedItems);
@@ -211,13 +237,14 @@ async function completePosSale({
     cogsAmount: cogsTotal,
     taxAmount: computedTax,
     reference: orderNumber,
-    date: new Date(),
+    date: soldAt || new Date(),
     sourceId: order._id,
     createdBy: userId,
     revenueAccountCode: posRevenueAccountCode,
   }).catch((err) => console.error('[POS] GL posting failed:', err.message));
 
-  await sendOrderConfirmation({
+  // A text hours after the customer left is more confusing than useful.
+  if (!offline) await sendOrderConfirmation({
     tenantId,
     order,
     customerEmail: null,
@@ -232,7 +259,95 @@ async function completePosSale({
     order,
     change: payment_method === 'cash' ? Math.max(0, tendered - grandTotal) : 0,
     amount_tendered: tendered,
+    notes,
   };
+}
+
+const CLIENT_SALE_ID = /^[A-Z0-9]{10,32}$/;
+/** The till's id for a sale, or null when it sent none (or a malformed one). */
+const readClientSaleId = (v) => (typeof v === 'string' && CLIENT_SALE_ID.test(v) ? v : null);
+
+const OFFLINE_MAX_AGE_DAYS = 30;
+
+/**
+ * Record a cash sale the till made while it had no connection.
+ *
+ * It belongs to the shift that was open on the till at the time, even if that
+ * shift has since been closed: then its expected cash and variance are put
+ * right, because the cash counted at close already included this sale.
+ */
+async function syncOfflineSale({ tenantId, user, branchId, body }) {
+  const clientSaleId = readClientSaleId(body.client_sale_id);
+  if (!clientSaleId) throw Object.assign(new Error('This sale has no valid id from the till.'), { status: 400 });
+  if (!Array.isArray(body.items) || !body.items.length) throw Object.assign(new Error('The sale has no items.'), { status: 400 });
+  if ((body.payment_method || 'cash') !== 'cash') throw Object.assign(new Error('Only cash sales can be made offline.'), { status: 400 });
+
+  const now = Date.now();
+  let soldAt = new Date(body.sold_at);
+  const notes = [];
+  if (Number.isNaN(+soldAt) || +soldAt > now + 5 * 60000 || +soldAt < now - OFFLINE_MAX_AGE_DAYS * 86400000) {
+    if (!Number.isNaN(+soldAt)) notes.push(`The till's clock said ${soldAt.toISOString()}, so the time it arrived is used.`);
+    soldAt = new Date(now);
+  }
+
+  // The shift the till had open when it made the sale, if it is this person's.
+  let shift = null;
+  if (mongoose.isValidObjectId(body.shift_id)) {
+    shift = await PosShift.findOne({ _id: body.shift_id, tenant_id: tenantId, opened_by: user._id });
+  }
+  if (!shift) shift = await getOpenShift(tenantId, user._id, branchId);
+  if (!shift) notes.push('No shift could be matched, so this sale is not in any shift\'s cash.');
+
+  const result = await completePosSale({
+    tenantId,
+    userId: user._id,
+    branchId: shift?.branch_id || branchId,
+    items: body.items.slice(0, 200).map((i) => ({
+      product_id: i.product_id, quantity: Math.max(1, Math.floor(Number(i.quantity) || 1)),
+      ...(i.unit_price !== undefined ? { unit_price: i.unit_price } : {}),
+      ...(i.till_price !== undefined ? { till_price: i.till_price } : {}),
+      ...(Array.isArray(i.serials) ? { serials: i.serials } : {}),
+    })),
+    payment_method: 'cash',
+    customer_name: typeof body.customer_name === 'string' ? body.customer_name.slice(0, 120) : '',
+    customer_phone: typeof body.customer_phone === 'string' ? body.customer_phone.slice(0, 40) : '',
+    shift_id: shift?._id || null,
+    amount_tendered: body.amount_tendered,
+    clientSaleId,
+    offline: true,
+    soldAt,
+  });
+  if (result.duplicate) return result;
+
+  const order = result.order;
+  const tillTotal = Number(body.total);
+  if (Number.isFinite(tillTotal) && Math.abs(tillTotal - order.total) >= 0.01) {
+    notes.push(`The till took ${tillTotal.toFixed(2)}; the sale comes to ${order.total.toFixed(2)} at today's prices.`);
+  }
+  const allNotes = [...result.notes, ...notes];
+  if (notes.length) {
+    order.offline_note = allNotes.join(' ');
+    await Order.updateOne({ _id: order._id }, { $set: { offline_note: order.offline_note } });
+  }
+
+  // The drawer was counted with this sale in it: put the variance right.
+  if (shift && shift.status === 'closed') {
+    const fresh = await PosShift.findById(shift._id);
+    if (fresh && fresh.actual_cash !== undefined && fresh.actual_cash !== null) {
+      fresh.cash_variance = Math.round((fresh.actual_cash - (fresh.expected_cash ?? fresh.opening_float)) * 100) / 100;
+      await fresh.save();
+    }
+  }
+
+  if (allNotes.length) {
+    require('./staffNotifyService').notifyLater('offline_sale_check', {
+      tenantId, branchId: order.branch_id || null, actor: user,
+      title: `Offline sale ${order.order_number} to check`,
+      message: allNotes.join(' '),
+      link: `/orders?search=${encodeURIComponent(order.order_number)}`,
+    });
+  }
+  return { ...result, notes: allNotes };
 }
 
 /**
@@ -315,6 +430,8 @@ module.exports = {
   getOpenShift,
   requireOpenShift,
   completePosSale,
+  syncOfflineSale,
+  readClientSaleId,
   recordShiftRefund,
   fulfillPosPaystackOrder,
 };

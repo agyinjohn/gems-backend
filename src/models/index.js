@@ -735,9 +735,18 @@ const orderSchema = new Schema({
   shift_id:         { type: Schema.Types.ObjectId, ref: 'PosShift' },
   items:            [orderItemSchema],
   created_by:       { type: Schema.Types.ObjectId, ref: 'User' },
+  // The till's own id for a sale, so a sale sent twice (a retry after a
+  // dropped connection, or an offline sale sent again) is recorded once.
+  client_sale_id:   String,
+  // Rung up with no connection and sent later. offline_note says what the
+  // till could not check at the time: stock it did not have, a price that
+  // had changed, a total that differed from what was charged.
+  sold_offline:     { type: Boolean, default: false },
+  offline_note:     { type: String, default: '' },
 }, { timestamps: true });
 orderSchema.index({ tenant_id: 1, order_number: 1 }, { unique: true });
 orderSchema.index({ track_token: 1 }, UNIQUE_WHEN_SET('track_token'));
+orderSchema.index({ tenant_id: 1, client_sale_id: 1 }, UNIQUE_WHEN_SET('client_sale_id'));
 // Lists, the dashboard, reports and the analysis all read orders newest first
 // within a window, often narrowed to a branch or to what has been paid.
 // _id settles ties so a page never repeats or skips an order.

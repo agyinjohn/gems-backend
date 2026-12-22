@@ -1318,6 +1318,59 @@ async function main() {
   await M.Employee.updateOne({ _id: yaaEmp._id }, { $set: { status: 'terminated' } });
   ok('people who have left are not on the rota', !(await api('GET', `/rota?week=${nextMonday}`, manager.token)).data.employees.some((e) => e.name === 'Yaa'));
   await M.Employee.updateOne({ _id: yaaEmp._id }, { $set: { status: 'active' } });
+
+  // ── Selling with no connection ─────────────────────────────────────────────
+  console.log('\n# Offline till');
+  r = await api('POST', '/products', owner.token, { name: 'Bread', sku: 'BRD1', price: 10, cost_price: 6, stock_qty: 0 });
+  const breadId = r.data.id || r.data._id;
+  await api('POST', `/products/${breadId}/adjust-stock`, owner.token, { quantity: 3 });
+  const shiftNow = (await api('GET', '/pos/shifts/current', clerk.token)).data;
+  ok('the clerk has a shift open', !!shiftNow?._id || !!shiftNow?.id);
+  const shiftId = String(shiftNow._id || shiftNow.id);
+  const shiftBefore = await M.PosShift.findById(shiftId).lean();
+
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: breadId, quantity: 1 }], payment_method: 'cash', amount_tendered: 10, client_sale_id: 'TILLRETRY0001' });
+  ok('an online sale with the till\'s own id', r.status === 201 && !r.duplicate);
+  const firstNo = r.data.order_number;
+  r = await api('POST', '/pos/sale', clerk.token, { items: [{ product_id: breadId, quantity: 1 }], payment_method: 'cash', amount_tendered: 10, client_sale_id: 'TILLRETRY0001' });
+  ok('sent again after a dropped connection, it is not sold twice', r.status === 200 && r.duplicate && r.data.order_number === firstNo);
+  r = await api('POST', '/pos/offline-sales', clerk.token, { client_sale_id: 'TILLRETRY0001', sold_at: new Date().toISOString(), shift_id: shiftId, items: [{ product_id: breadId, quantity: 1, till_price: 10 }], total: 10 });
+  ok('…nor when it is queued offline as well', r.status === 200 && r.duplicate && r.data.order_number === firstNo);
+  ok('bread: 3 − 1 = 2 left', (await M.Product.findById(breadId).lean()).stock_qty === 2);
+
+  const soldAt = new Date(Date.now() - 2 * 3600000);
+  const offlineSale = { client_sale_id: 'OFFLINE0000AB', sold_at: soldAt.toISOString(), shift_id: shiftId, items: [{ product_id: breadId, quantity: 4, till_price: 10 }], payment_method: 'cash', amount_tendered: 50, total: 40, customer_name: 'Esi' };
+  ok('a card sale cannot be made offline', (await api('POST', '/pos/offline-sales', clerk.token, { ...offlineSale, payment_method: 'momo' })).status === 400);
+  ok('an offline sale needs its id', (await api('POST', '/pos/offline-sales', clerk.token, { ...offlineSale, client_sale_id: 'x' })).status === 400);
+  r = await api('POST', '/pos/offline-sales', clerk.token, offlineSale);
+  ok('an offline sale of more than was on the shelf is still recorded', r.status === 201 && r.data.order_number === 'POS-OFF-OFFLINE0000AB' && r.data.total === 40, JSON.stringify(r));
+  ok('…and says what could not be checked', r.notes.length === 1 && /sold 4 offline anyway/.test(r.notes[0]), JSON.stringify(r.notes));
+  const offOrder = await M.Order.findOne({ tenant_id: T, client_sale_id: 'OFFLINE0000AB' }).lean();
+  ok('it keeps the time it was really sold', Math.abs(+offOrder.createdAt - +soldAt) < 1000 && offOrder.sold_offline && /offline anyway/.test(offOrder.offline_note), String(offOrder.createdAt));
+  ok('stock goes below zero, to be counted', (await M.Product.findById(breadId).lean()).stock_qty === -2);
+  const shiftAfter = await M.PosShift.findById(shiftId).lean();
+  ok('it is in the shift\'s cash', Math.round((shiftAfter.expected_cash - shiftBefore.expected_cash) * 100) === 5000 && shiftAfter.sales_count === shiftBefore.sales_count + 2, `${shiftBefore.expected_cash} → ${shiftAfter.expected_cash}`);
+  const offJe = await M.JournalEntry.findOne({ tenant_id: T, reference: 'SALE-POS-OFF-OFFLINE0000AB' }).lean();
+  ok('posted to the books on the day it was sold', offJe && Math.abs(+new Date(offJe.entry_date) - +soldAt) < 1000);
+  ok('managers are told to check it', !!(await waitFor(() => M.Notification.findOne({ user_id: owner.user._id, event: 'offline_sale_check' }))));
+  r = await api('POST', '/pos/offline-sales', clerk.token, offlineSale);
+  ok('sending it again does nothing', r.status === 200 && r.duplicate && (await M.Order.countDocuments({ tenant_id: T, client_sale_id: 'OFFLINE0000AB' })) === 1 && (await M.PosShift.findById(shiftId).lean()).sales_count === shiftAfter.sales_count);
+
+  await M.Product.updateOne({ _id: breadId }, { $set: { price: 12 } });
+  r = await api('POST', '/pos/offline-sales', clerk.token, { client_sale_id: 'OFFLINE0000CD', sold_at: new Date(Date.now() + 86400000 * 3).toISOString(), shift_id: shiftId, items: [{ product_id: breadId, quantity: 1, till_price: 10 }], total: 10 });
+  ok('a price changed while offline is reported', r.status === 201 && r.notes.some((n) => /charged 10.00 each; the price is now 12.00/.test(n)) && r.notes.some((n) => /took 10.00; the sale comes to 12.00/.test(n)), JSON.stringify(r.notes));
+  ok('…and a clock far in the future is not believed', r.notes.some((n) => /clock said/.test(n)) && Math.abs(+(await M.Order.findOne({ client_sale_id: 'OFFLINE0000CD' }).lean()).createdAt - Date.now()) < 60000);
+
+  // The drawer was counted before the sale arrived: the variance is put right.
+  r = await api('POST', '/pos/shifts/close', clerk.token, { actual_cash: (await M.PosShift.findById(shiftId).lean()).expected_cash + 10 });
+  ok('shift closed with 10 over (the offline sale not yet in)', r.success && (await M.PosShift.findById(shiftId).lean()).cash_variance === 10, r.message);
+  r = await api('POST', '/pos/offline-sales', clerk.token, { client_sale_id: 'OFFLINE0000EF', sold_at: new Date(Date.now() - 600000).toISOString(), shift_id: shiftId, items: [{ product_id: breadId, quantity: 1, till_price: 10 }], total: 10 });
+  const closed = await M.PosShift.findById(shiftId).lean();
+  ok('a late offline sale lands in the closed shift and balances it', r.status === 201 && closed.status === 'closed' && Math.abs(closed.cash_variance + 2) < 0.001, JSON.stringify({ v: closed.cash_variance }));
+  ok('someone else\'s shift cannot be used', (await M.Order.findOne({ client_sale_id: 'OFFLINE0000EF' }).lean()).shift_id + '' === shiftId);
+  r = await api('POST', '/pos/offline-sales', manager.token, { client_sale_id: 'OFFLINE0000GH', sold_at: new Date().toISOString(), shift_id: shiftId, items: [{ product_id: breadId, quantity: 1 }], total: 12 });
+  const gh = await M.Order.findOne({ client_sale_id: 'OFFLINE0000GH' }).lean();
+  ok('…the sale is kept, but not put in another cashier\'s shift', r.status === 201 && !gh.shift_id && r.notes.some((n) => /No shift/.test(n)), JSON.stringify(r));
 }
 
 main()

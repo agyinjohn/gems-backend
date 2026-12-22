@@ -33,6 +33,8 @@ const EVENTS = {
     label: 'Service request received', hint: 'Someone asked for a service through your public page.', email: true },
   pos_refund:               { category: 'sales', roles: ['business_owner', 'branch_manager'], pages: ['/pos/shifts'],
     label: 'Refund at the till', hint: 'A cashier refunded all or part of a sale.', email: false },
+  offline_sale_check:       { category: 'sales', roles: ['business_owner', 'branch_manager'], pages: ['/pos/shifts', '/orders'],
+    label: 'Offline sale to check', hint: 'A sale made at the till while offline arrived with stock it did not have, or a price that had changed.', email: false },
   cash_short:               { category: 'sales', roles: ['business_owner', 'branch_manager'], pages: ['/pos/shifts'],
     label: 'Cash over or short at close', hint: 'A shift closed with a different amount of cash than expected.', email: true },
   review_posted:            { category: 'sales', roles: ['business_owner', 'branch_manager', 'sales_staff'], pages: ['/reviews'],

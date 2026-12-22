@@ -77,7 +77,7 @@ const { adjustBranchStock, setBranchStock, branchQty } = require('../utils/branc
 const pos = require('../controllers/posController');
 const storeCustomer = require('../controllers/storeCustomerController');
 const { validateCoupon } = require('../services/couponService');
-const { completePosSale, getOpenShift, requireOpenShift, recordShiftRefund } = require('../services/posService');
+const { completePosSale, syncOfflineSale, readClientSaleId, getOpenShift, requireOpenShift, recordShiftRefund } = require('../services/posService');
 const accountingRouter = require('./accounting');
 const { searchPattern } = require('../utils/searchPattern');
 const reportsRouter = require('./reports');
@@ -628,10 +628,24 @@ router.post('/pos/sale', authenticate, requireTenant, requireFeature('pos'), pos
       customer_phone,
       shift_id: shift._id,
       amount_tendered,
+      clientSaleId: readClientSaleId(req.body.client_sale_id),
     });
-    res.status(201).json({ success: true, data: { ...result.order.toJSON(), amount_tendered: result.amount_tendered, change: result.change } });
+    res.status(result.duplicate ? 200 : 201).json({ success: true, duplicate: !!result.duplicate, data: { ...result.order.toJSON(), amount_tendered: result.amount_tendered, change: result.change } });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message || 'Sale failed.' });
+  }
+});
+
+// A cash sale the till made while offline, sent now the connection is back.
+router.post('/pos/offline-sales', authenticate, requireTenant, requireFeature('pos'), posSellers, async (req, res) => {
+  try {
+    const result = await syncOfflineSale({ tenantId: req.tenant_id, user: req.user, branchId: await resolveWriteBranchId(req), body: req.body });
+    res.status(result.duplicate ? 200 : 201).json({
+      success: true, duplicate: !!result.duplicate, notes: result.notes,
+      data: { id: String(result.order._id), order_number: result.order.order_number, total: result.order.total },
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message || 'The sale could not be recorded.' });
   }
 });
 
