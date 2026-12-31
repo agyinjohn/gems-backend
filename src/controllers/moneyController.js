@@ -18,7 +18,7 @@ const { notifyLater, money } = require('../services/staffNotifyService');
 
 const RECORDERS = ['business_owner', 'accountant', 'branch_manager'];
 const APPROVERS = ['business_owner', 'accountant'];
-const RECORD_PERMISSION = 'accounting.manage';
+const { holdsRight } = require('../config/rights');
 
 const METHODS = [
   { value: 'cash', label: 'Cash' },
@@ -41,7 +41,7 @@ const RECEIPT_TYPES = /^(image\/(png|jpe?g|webp|gif|heic)|application\/pdf)$/;
 
 const isApprover = (u) => APPROVERS.includes(u.role) || u.role === 'platform_admin';
 const canRecord = (u) => isApprover(u) || RECORDERS.includes(u.role)
-  || (u.role === 'custom' && u.custom_role_id?.is_active && (u.custom_role_id.permissions || []).includes(RECORD_PERMISSION));
+  || (u.role === 'custom' && u.custom_role_id?.is_active && holdsRight(u.custom_role_id.permissions || [], 'accounting', 'create'));
 
 const bad = (res, message, status = 400) => res.status(status).json({ success: false, message });
 

@@ -394,7 +394,7 @@ router.get('/products', authenticate, requireTenant, inventory.getProducts);
 router.get('/products/:id', authenticate, requireTenant, inventory.getProduct);
 router.post('/products', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), inventory.createProduct);
 router.put('/products/:id', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), inventory.updateProduct);
-router.delete('/products/:id', authenticate, requireTenant, businessOwnerOnly, inventory.deleteProduct);
+router.delete('/products/:id', authenticate, requireTenant, authorize('business_owner', 'inventory.delete'), inventory.deleteProduct);
 router.post('/products/:id/adjust-stock', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), inventory.adjustStock);
 router.get('/products/:id/movements', authenticate, requireTenant, inventory.getStockMovements);
 router.get('/stock-movements', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant'), inventory.getAllStockMovements);
@@ -963,7 +963,7 @@ router.patch('/banners/:id', authenticate, requireTenant, requireFeature('storef
   if (!data) return res.status(404).json({ success: false, message: 'Banner not found.' });
   res.json({ success: true, data });
 });
-router.delete('/banners/:id', authenticate, requireTenant, requireFeature('storefront'), businessOwnerOnly, async (req, res) => {
+router.delete('/banners/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await StoreBanner.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
   res.json({ success: true });
 });
@@ -1009,13 +1009,13 @@ router.get('/jobs',              authenticate, requireTenant, jobManagers, jobs.
 router.post('/jobs',             authenticate, requireTenant, jobManagers, jobs.create);
 router.get('/jobs/:id',          authenticate, requireTenant, jobManagers, jobs.get);
 router.put('/jobs/:id',          authenticate, requireTenant, jobManagers, jobs.update);
-router.delete('/jobs/:id',       authenticate, requireTenant, businessOwnerOnly, jobs.remove);
+router.delete('/jobs/:id',       authenticate, requireTenant, authorize('business_owner', 'work.delete'), jobs.remove);
 router.post('/jobs/:id/invoice', authenticate, requireTenant, jobManagers, jobs.invoice);
 
 router.post('/contracts',                             authenticate, requireTenant, contractManagers, contracts.create);
 router.get('/contracts/:id',                          authenticate, requireTenant, contractManagers, contracts.get);
 router.put('/contracts/:id',                          authenticate, requireTenant, contractManagers, contracts.update);
-router.delete('/contracts/:id',                       authenticate, requireTenant, businessOwnerOnly, contracts.remove);
+router.delete('/contracts/:id',                       authenticate, requireTenant, authorize('business_owner', 'work.delete'), contracts.remove);
 router.post('/contracts/:id/projects/:projectId',     authenticate, requireTenant, contractManagers, contracts.linkProject);
 router.delete('/contracts/:id/projects/:projectId',   authenticate, requireTenant, contractManagers, contracts.unlinkProject);
 router.post('/contracts/:id/documents',               authenticate, requireTenant, contractManagers, hrDocUpload.single('file'), contracts.uploadDocument);
@@ -1044,7 +1044,7 @@ router.get('/project-tasks/mine',           authenticate, requireTenant, require
 router.post('/projects',                   authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.create);
 router.get('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projects.get);
 router.put('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.update);
-router.delete('/projects/:id',             authenticate, requireTenant, requireFeature('projects'), businessOwnerOnly, projects.remove);
+router.delete('/projects/:id',             authenticate, requireTenant, requireFeature('projects'), authorize('business_owner', 'work.delete'), projects.remove);
 router.get('/projects/:id/financials',     authenticate, requireTenant, requireFeature('projects'), projects.financials);
 
 router.post('/projects/:id/milestones',              authenticate, requireTenant, requireFeature('projects'), projects.leadOrManager, projects.addMilestone);
@@ -1274,7 +1274,7 @@ router.post('/coupons', authenticate, requireTenant, requireFeature('storefront'
   });
   res.status(201).json({ success: true, data });
 });
-router.delete('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), businessOwnerOnly, async (req, res) => {
+router.delete('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await Coupon.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
   res.json({ success: true, message: 'Coupon deleted.' });
 });
@@ -1314,7 +1314,7 @@ router.patch('/promotions/:id', authenticate, requireTenant, requireFeature('sto
   res.json({ success: true, data });
 });
 
-router.delete('/promotions/:id', authenticate, requireTenant, requireFeature('storefront'), businessOwnerOnly, async (req, res) => {
+router.delete('/promotions/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await Promotion.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
   res.json({ success: true });
 });
