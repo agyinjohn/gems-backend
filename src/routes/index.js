@@ -2204,6 +2204,20 @@ router.use('/', accountingRouter);
 // The company's workspace: data export, staff communication, calendar, documents.
 router.use(require('./workspace'));
 
+// CAPITAL & INVESTMENT — owners' money in and out, and money the business invests.
+const capital = require('../controllers/capitalController');
+const financeTeam = authorize('business_owner', 'accountant');
+router.get('/capital',                         authenticate, requireTenant, financeTeam, capital.listCapital);
+router.post('/capital',                        authenticate, requireTenant, financeTeam, capital.createCapital);
+router.put('/capital/:id',                     authenticate, requireTenant, financeTeam, capital.updateCapital);
+router.post('/capital/:id/void',               authenticate, requireTenant, financeTeam, capital.voidCapital);
+router.get('/investments',                     authenticate, requireTenant, financeTeam, capital.listInvestments);
+router.post('/investments',                    authenticate, requireTenant, financeTeam, capital.createInvestment);
+router.put('/investments/:id',                 authenticate, requireTenant, financeTeam, capital.updateInvestment);
+router.post('/investments/:id/void',           authenticate, requireTenant, financeTeam, capital.voidInvestment);
+router.post('/investments/:id/movements',      authenticate, requireTenant, financeTeam, capital.addMovement);
+router.post('/investments/:id/movements/:movementId/void', authenticate, requireTenant, financeTeam, capital.voidMovement);
+
 // STORAGE LOCATIONS
 const assets = require('../controllers/assetController');
 router.get('/locations',              authenticate, requireTenant, assets.getLocations);

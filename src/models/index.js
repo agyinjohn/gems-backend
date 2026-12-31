@@ -831,7 +831,7 @@ const journalEntrySchema = new Schema({
   description:  { type: String, required: true },
   total_debit:  { type: Number, default: 0 },
   total_credit: { type: Number, default: 0 },
-  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill','receipt'], default: 'manual' },
+  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill','receipt','capital','investment'], default: 'manual' },
   source_id:    Schema.Types.ObjectId,
   entry_date:   { type: Date, default: Date.now },
   lines:        [journalLineSchema],
