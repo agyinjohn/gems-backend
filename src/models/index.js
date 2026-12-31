@@ -591,6 +591,9 @@ const customerSchema = new Schema({
   address:    String,
   segment:    { type: String, default: 'general' },
   notes:      String,
+  // A customer with orders, invoices or other history is archived rather than deleted.
+  is_active:  { type: Boolean, default: true },
+  archived_at: Date,
   created_by: { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 customerSchema.index({ tenant_id: 1, createdAt: -1 });
@@ -614,7 +617,7 @@ const contactHistorySchema = new Schema({
   tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
   branch_id:    { type: Schema.Types.ObjectId, ref: 'Branch' },
   customer_id:  { type: Schema.Types.ObjectId, ref: 'Customer' },
-  type:         { type: String, enum: ['call','email','meeting','whatsapp','other'], default: 'call' },
+  type:         { type: String, enum: ['call','sms','email','meeting','whatsapp','other'], default: 'call' },
   notes:        String,
   contact_date: { type: Date, default: Date.now },
   created_by:   { type: Schema.Types.ObjectId, ref: 'User' },

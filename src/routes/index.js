@@ -2080,7 +2080,10 @@ router.get('/customers', authenticate, requireTenant, requireModule('crm'), asyn
   // The header search sent ?search= and got every customer back, then kept
   // three. Search and a limit are now honoured; without them, as before.
   const filter = { tenant_id: req.tenant_id, ...(req.branchFilter || {}) };
-  const { search } = req.query;
+  const { search, status } = req.query;
+  // Archived customers are left out of lists and pickers unless asked for.
+  if (status === 'archived') filter.is_active = false;
+  else if (status !== 'all') filter.is_active = { $ne: false };
   if (search && String(search).trim()) {
     const re = searchPattern(search);
     filter.$or = [{ name: re }, { email: re }, { phone: re }, { company: re }];
@@ -2101,6 +2104,32 @@ router.post('/customers', authenticate, requireTenant, requireModule('crm'), aut
 // 'crm.manage' lets a custom role with that action through; built-in roles go by name.
 const crmWriters = ['business_owner', 'sales_staff', 'crm.manage'];
 const customerScope = (req) => ({ tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+
+// Everything that can point at a customer. One with any of it is archived, not
+// deleted, so old orders, invoices and quotes keep their customer.
+const CUSTOMER_HISTORY = ['Order', 'Invoice', 'CreditNote', 'Quote', 'RecurringInvoice', 'Job', 'Project', 'Contract', 'StockSerial', 'Lead'];
+async function customersWithHistory(tenantId, ids) {
+  const models = require('../models');
+  const oids = ids.map((id) => new mongoose.Types.ObjectId(String(id)));
+  const found = await Promise.all(CUSTOMER_HISTORY.map((m) => models[m].distinct('customer_id', { tenant_id: tenantId, customer_id: { $in: oids } })));
+  return new Set(found.flat().map(String));
+}
+/** Delete the customers with no history, archive the rest. */
+async function removeCustomers(req, ids) {
+  const valid = ids.filter((id) => mongoose.isValidObjectId(id));
+  const rows = await Customer.find({ _id: { $in: valid }, ...customerScope(req) }).select('_id');
+  const mine = rows.map((r) => String(r._id));
+  if (!mine.length) return { deleted: 0, archived: 0, found: 0 };
+  const kept = await customersWithHistory(req.tenant_id, mine);
+  const toDelete = mine.filter((id) => !kept.has(id));
+  const toArchive = mine.filter((id) => kept.has(id));
+  if (toDelete.length) {
+    await Customer.deleteMany({ _id: { $in: toDelete }, tenant_id: req.tenant_id });
+    await ContactHistory.deleteMany({ tenant_id: req.tenant_id, customer_id: { $in: toDelete } });
+  }
+  if (toArchive.length) await Customer.updateMany({ _id: { $in: toArchive }, tenant_id: req.tenant_id }, { is_active: false, archived_at: new Date() });
+  return { deleted: toDelete.length, archived: toArchive.length, found: mine.length };
+}
 
 // Bulk import. Rows are validated one by one so a bad row is reported rather
 // than sinking the whole file; phone/email duplicates already on file (or
@@ -2148,14 +2177,25 @@ router.put('/customers/:id', authenticate, requireTenant, requireModule('crm'), 
 router.post('/customers/bulk-delete', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
   const { ids } = req.body;
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ success: false, message: 'ids must be a non-empty array.' });
-  const r = await Customer.deleteMany({ _id: { $in: ids }, ...customerScope(req) });
-  res.json({ success: true, data: { deleted: r.deletedCount } });
+  if (ids.length > 2000) return res.status(400).json({ success: false, message: 'Maximum 2000 at a time.' });
+  const r = await removeCustomers(req, ids);
+  res.json({ success: true, data: r });
 });
 
 router.delete('/customers/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
-  const data = await Customer.findOneAndDelete({ _id: req.params.id, ...customerScope(req) });
+  const r = await removeCustomers(req, [req.params.id]);
+  if (!r.found) return res.status(404).json({ success: false, message: 'Customer not found.' });
+  res.json({
+    success: true,
+    data: { archived: r.archived === 1 },
+    message: r.archived ? 'This customer has orders, invoices or other history, so they were archived. You can restore them from Archived.' : 'Customer deleted.',
+  });
+});
+
+router.patch('/customers/:id/restore', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const data = await Customer.findOneAndUpdate({ _id: req.params.id, ...customerScope(req) }, { is_active: true, $unset: { archived_at: 1 } }, { new: true });
   if (!data) return res.status(404).json({ success: false, message: 'Customer not found.' });
-  res.json({ success: true });
+  res.json({ success: true, data });
 });
 
 // CRM - LEADS
@@ -2170,15 +2210,37 @@ router.post('/leads', authenticate, requireTenant, requireModule('crm'), authori
   const data = await Lead.create({ tenant_id: req.tenant_id, branch_id: await resolveWriteBranchId(req), customer_id: customer_id || null, title, stage: stage || 'new', value: value || 0, assigned_to: assigned_to || null, notes, next_followup: next_followup || null });
   res.status(201).json({ success: true, data });
 });
+const leadScope = (req) => ({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
 router.patch('/leads/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
-  const { stage, value, notes, next_followup } = req.body;
+  const b = req.body || {};
   const update = {};
-  if (stage !== undefined) update.stage = stage;
-  if (value !== undefined) update.value = value;
-  if (notes !== undefined) update.notes = notes;
-  if (next_followup !== undefined) update.next_followup = next_followup;
-  const data = await Lead.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, update, { new: true });
-  res.json({ success: true, data });
+  if (b.title !== undefined) {
+    const title = String(b.title || '').trim();
+    if (!title) return res.status(400).json({ success: false, message: 'title required.' });
+    update.title = title;
+  }
+  if (b.stage !== undefined) update.stage = b.stage;
+  if (b.value !== undefined) {
+    const v = Number(b.value);
+    if (!Number.isFinite(v) || v < 0) return res.status(400).json({ success: false, message: 'Value must be zero or more.' });
+    update.value = v;
+  }
+  if (b.notes !== undefined) update.notes = b.notes;
+  if (b.next_followup !== undefined) update.next_followup = b.next_followup || null;
+  if (b.customer_id !== undefined) update.customer_id = b.customer_id || null;
+  if (b.assigned_to !== undefined) update.assigned_to = b.assigned_to || null;
+  try {
+    const data = await Lead.findOneAndUpdate(leadScope(req), update, { new: true, runValidators: true });
+    if (!data) return res.status(404).json({ success: false, message: 'Lead not found.' });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.name === 'ValidationError' || err.name === 'CastError' ? 'Check the stage, customer and person assigned.' : err.message });
+  }
+});
+router.delete('/leads/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const data = await Lead.findOneAndDelete(leadScope(req));
+  if (!data) return res.status(404).json({ success: false, message: 'Lead not found.' });
+  res.json({ success: true, message: 'Lead deleted.' });
 });
 
 // CRM - CONTACT HISTORY
@@ -2191,6 +2253,26 @@ router.post('/contact-history', authenticate, requireTenant, requireModule('crm'
   const { customer_id, type, notes, contact_date } = req.body;
   const data = await ContactHistory.create({ tenant_id: req.tenant_id, branch_id: await resolveWriteBranchId(req), customer_id: customer_id || null, type: type || 'call', notes, contact_date: contact_date || Date.now(), created_by: req.user._id });
   res.status(201).json({ success: true, data });
+});
+router.put('/contact-history/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const b = req.body || {};
+  const update = {};
+  if (b.customer_id !== undefined) update.customer_id = b.customer_id || null;
+  if (b.type !== undefined) update.type = b.type;
+  if (b.notes !== undefined) update.notes = b.notes;
+  if (b.contact_date !== undefined) update.contact_date = b.contact_date || Date.now();
+  try {
+    const data = await ContactHistory.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) }, update, { new: true, runValidators: true });
+    if (!data) return res.status(404).json({ success: false, message: 'Entry not found.' });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.name === 'ValidationError' || err.name === 'CastError' ? 'Check the type, customer and date.' : err.message });
+  }
+});
+router.delete('/contact-history/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const data = await ContactHistory.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+  if (!data) return res.status(404).json({ success: false, message: 'Entry not found.' });
+  res.json({ success: true, message: 'Entry deleted.' });
 });
 
 
