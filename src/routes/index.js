@@ -2222,6 +2222,7 @@ router.get('/assets',                 authenticate, requireTenant, assets.getAss
 router.get('/assets/:id',             authenticate, requireTenant, assets.getAsset);
 router.post('/assets',                authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), assets.createAsset);
 router.put('/assets/:id',             authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), assets.updateAsset);
+router.delete('/assets/:id',          authenticate, requireTenant, authorize('business_owner', 'branch_manager', 'inventory.delete'), assets.deleteAsset);
 router.post('/assets/:id/log',        authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), assets.addAssetLog);
 
 // CHAT
