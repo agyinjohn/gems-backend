@@ -1051,8 +1051,10 @@ const leaveRequestSchema = new Schema({
   start_date:  { type: Date, required: true },
   end_date:    { type: Date, required: true },
   reason:      String,
-  status:      { type: String, enum: ['pending','approved','rejected'], default: 'pending' },
+  status:      { type: String, enum: ['pending','approved','rejected','cancelled'], default: 'pending' },
   reviewed_by: { type: Schema.Types.ObjectId, ref: 'User' },
+  cancelled_by: { type: Schema.Types.ObjectId, ref: 'User' },
+  cancel_reason: String,
 }, { timestamps: true });
 leaveRequestSchema.index({ tenant_id: 1, status: 1, start_date: 1 });
 

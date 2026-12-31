@@ -1640,7 +1640,8 @@ router.patch('/ess/leave-requests/:id/cancel', authenticate, async (req, res) =>
   const leave = await LeaveRequest.findOne({ _id: req.params.id, employee_id: employee._id });
   if (!leave) return res.status(404).json({ success: false, message: 'Leave request not found.' });
   if (leave.status !== 'pending') return res.status(400).json({ success: false, message: 'Only pending requests can be cancelled.' });
-  leave.status = 'rejected';
+  leave.status = 'cancelled';
+  leave.cancelled_by = req.user._id;
   await leave.save();
   res.json({ success: true, data: leave });
 });
@@ -1699,9 +1700,24 @@ router.post('/departments', authenticate, requireTenant, authorize('business_own
 });
 router.put('/departments/:id', authenticate, requireTenant, authorize('business_owner', 'hr_manager'), async (req, res) => {
   const { name, description } = req.body;
-  const data = await Department.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, { name, description }, { new: true });
+  if (name !== undefined && !String(name).trim()) return res.status(400).json({ success: false, message: 'name required.' });
+  const set = {};
+  if (name !== undefined) set.name = String(name).trim();
+  if (description !== undefined) set.description = description;
+  const data = await Department.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, set, { new: true });
   if (!data) return res.status(404).json({ success: false, message: 'Department not found.' });
   res.json({ success: true, data });
+});
+// A department with people in it can't go; move them first so nobody is left pointing at nothing.
+router.delete('/departments/:id', authenticate, requireTenant, authorize('business_owner', 'hr_manager'), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: 'Department not found.' });
+  const dept = await Department.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!dept) return res.status(404).json({ success: false, message: 'Department not found.' });
+  const people = await Employee.countDocuments({ tenant_id: req.tenant_id, department_id: dept._id, status: { $ne: 'terminated' } });
+  if (people) return res.status(409).json({ success: false, message: `${people} employee${people > 1 ? 's are' : ' is'} still in ${dept.name}. Move them to another department first.` });
+  await Employee.updateMany({ tenant_id: req.tenant_id, department_id: dept._id }, { $unset: { department_id: 1 } });
+  await dept.deleteOne();
+  res.json({ success: true, message: 'Department deleted.' });
 });
 
 // EMPLOYEES & HR
@@ -1714,6 +1730,7 @@ router.get('/employees/:id', authenticate, requireTenant, requireModule('hr'), h
 router.post('/employees', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.createEmployee);
 router.put('/employees/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.updateEmployee);
 router.patch('/employees/:id/terminate', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.terminateEmployee);
+router.delete('/employees/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.deleteEmployee);
 router.post(
   '/employees/:id/documents',
   authenticate,
@@ -1761,6 +1778,13 @@ router.post('/attendance', authenticate, requireTenant, requireModule('hr'), aut
     { upsert: true, new: true }
   );
   res.status(201).json({ success: true, data });
+});
+
+router.delete('/attendance/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: 'Attendance record not found.' });
+  const data = await Attendance.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+  if (!data) return res.status(404).json({ success: false, message: 'Attendance record not found.' });
+  res.json({ success: true, message: 'Attendance record deleted.' });
 });
 
 // Clock in/out — HR marking on behalf of an employee
@@ -1824,8 +1848,17 @@ router.post('/leave-types', authenticate, requireTenant, requireModule('hr'), au
 });
 router.patch('/leave-types/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
   const hrService = require('../services/hrService');
-  const data = await hrService.updateLeaveType(req.tenant_id, req.params.id, req.body);
-  res.json({ success: true, data });
+  try {
+    const data = await hrService.updateLeaveType(req.tenant_id, req.params.id, req.body);
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
+router.delete('/leave-types/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const { archived, type } = await hrService.deleteLeaveType(req.tenant_id, req.params.id);
+    res.json({ success: true, data: { archived, type }, message: archived ? `${type.name} has been used, so it was switched off instead. Old requests keep it.` : 'Leave type deleted.' });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
 
 // ── PUBLIC HOLIDAYS ────────────────────────────────────────────────────────
@@ -1841,10 +1874,19 @@ router.post('/holidays', authenticate, requireTenant, requireModule('hr'), autho
     res.status(201).json({ success: true, data });
   } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
+router.put('/holidays/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const data = await hrService.updateHoliday(req.tenant_id, req.params.id, req.body);
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
 router.delete('/holidays/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
   const hrService = require('../services/hrService');
-  await hrService.deleteHoliday(req.tenant_id, req.params.id);
-  res.json({ success: true });
+  try {
+    await hrService.deleteHoliday(req.tenant_id, req.params.id);
+    res.json({ success: true });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
 
 // LEAVE REQUESTS
@@ -1862,6 +1904,21 @@ router.post('/leave-requests', authenticate, requireTenant, requireModule('hr'),
   res.status(201).json({ success: true, data });
 });
 router.patch('/leave-requests/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager', 'branch_manager'), hr.approveLeave);
+router.put('/leave-requests/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const data = await hrService.updateLeaveRequest(req.tenant_id, req.params.id, req.body, req.branchFilter || {});
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
+router.patch('/leave-requests/:id/cancel', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager', 'branch_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const before = await LeaveRequest.findOne({ _id: req.params.id, tenant_id: req.tenant_id }).select('status').lean();
+    const data = await hrService.cancelLeaveRequest(req.tenant_id, req.params.id, req.user._id, req.body?.reason, req.branchFilter || {});
+    res.json({ success: true, data, message: before?.status === 'approved' ? 'Leave cancelled and the days given back.' : 'Leave request cancelled.' });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
 
 // PAYROLL
 router.get('/payroll', authenticate, requireTenant, requireModule('hr'), async (req, res) => {
@@ -2010,6 +2067,12 @@ router.post('/loans', authenticate, requireTenant, requireModule('hr'), authoriz
 router.get('/loans/:id', authenticate, requireTenant, requireModule('hr'), async (req, res) => {
   const data = await hrService.getLoan(req.tenant_id, req.params.id);
   res.json({ success: true, data });
+});
+router.put('/loans/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
+  try {
+    const data = await hrService.updateLoan(req.tenant_id, req.params.id, req.body);
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
 router.patch('/loans/:id/cancel', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
   const data = await hrService.cancelLoan(req.tenant_id, req.params.id);
