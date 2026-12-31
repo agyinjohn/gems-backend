@@ -11,7 +11,7 @@ function handleError(res, err) {
 
 const listSuppliers = async (req, res) => {
   try {
-    const data = await procurement.listSuppliers(req.tenant_id);
+    const data = await procurement.listSuppliers(req.tenant_id, req.query.status);
     res.json({ success: true, data });
   } catch (err) { handleError(res, err); }
 };
@@ -34,6 +34,20 @@ const deactivateSupplier = async (req, res) => {
   try {
     await procurement.deactivateSupplier(req.tenant_id, req.params.id);
     res.json({ success: true, message: 'Supplier deactivated.' });
+  } catch (err) { handleError(res, err); }
+};
+
+const restoreSupplier = async (req, res) => {
+  try {
+    const data = await procurement.restoreSupplier(req.tenant_id, req.params.id);
+    res.json({ success: true, data, message: 'Supplier restored.' });
+  } catch (err) { handleError(res, err); }
+};
+
+const deletePurchaseOrder = async (req, res) => {
+  try {
+    const po = await procurement.deletePurchaseOrder(req.tenant_id, req.params.id);
+    res.json({ success: true, message: `${po.po_number} deleted.` });
   } catch (err) { handleError(res, err); }
 };
 
@@ -151,6 +165,8 @@ const payPurchaseOrder = async (req, res) => {
 };
 
 module.exports = {
+  restoreSupplier,
+  deletePurchaseOrder,
   listSuppliers,
   createSupplier,
   updateSupplier,

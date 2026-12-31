@@ -37,7 +37,9 @@ const RULES = [
     pages: ['/inventory', '/assets', '/service-catalog'],
     readPages: ['/pos', '/orders', '/procurement', '/store-settings', '/projects', '/jobs', '/contracts', '/crm', '/service-requests'],
     legacy: ['inventory.view'], area: 'inventory' },
-  { prefixes: ['/purchase-orders', '/suppliers', '/reorder'], pages: ['/procurement'], readPages: ['/inventory', '/accounting/*'], legacy: ['procurement.view'], area: 'procurement' },
+  { prefixes: ['/purchase-orders', '/suppliers', '/reorder'], pages: ['/procurement'], readPages: ['/inventory', '/accounting/*'], legacy: ['procurement.view'], area: 'procurement',
+    // Approving needs its own right, so whoever raises an order cannot also approve it.
+    special: [{ match: /^\/purchase-orders\/[^/]+\/approve$/, key: 'procurement.approve' }] },
 
   // ── Customers & work ─────────────────────────────────────────────────────
   { prefixes: ['/customers', '/leads', '/contact-history'], pages: ['/crm'],
@@ -98,6 +100,8 @@ function customRoleAllows(perms, method, apiPath) {
     if (!holdsAny(perms, pages, r.legacy)) return false;
     if (isRead) return true;
     if (r.action) return perms.includes(r.action);
+    const special = (r.special || []).find((x) => x.match.test(path));
+    if (special) return perms.includes(special.key);
     if (r.area) return holdsRight(perms, r.area, rightFor(method, path));
     return true;
   });

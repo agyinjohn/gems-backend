@@ -1501,11 +1501,13 @@ router.get('/suppliers', authenticate, requireTenant, requireModule('procurement
 router.post('/suppliers', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.createSupplier);
 router.put('/suppliers/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.updateSupplier);
 router.delete('/suppliers/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.deactivateSupplier);
+router.patch('/suppliers/:id/restore', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.restoreSupplier);
 
 router.get('/purchase-orders', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), procurement.listPurchaseOrders);
 router.get('/purchase-orders/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), procurement.getPurchaseOrder);
 router.post('/purchase-orders', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.createPurchaseOrder);
 router.put('/purchase-orders/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.updatePurchaseOrder);
+router.delete('/purchase-orders/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.deletePurchaseOrder);
 router.patch('/purchase-orders/:id/submit', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.submitPurchaseOrder);
 router.patch('/purchase-orders/:id/approve', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementApproveRoles), procurement.approvePurchaseOrder);
 router.patch('/purchase-orders/:id/send', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.sendPurchaseOrder);

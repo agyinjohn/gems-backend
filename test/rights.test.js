@@ -75,3 +75,13 @@ test('only paths under an area\'s rights let a custom role through built-in-role
   assert.ok(!governedByRights('/payroll'));
   assert.ok(!governedByRights('/users'));
 });
+
+test('approving a purchase order needs its own right', () => {
+  const perms = ['pages.v2', RIGHTS_V1, 'page:/procurement', 'procurement.create', 'procurement.edit', 'procurement.delete'];
+  assert.ok(customRoleAllows(perms, 'PATCH', `/purchase-orders/${ID}/submit`));
+  assert.ok(!customRoleAllows(perms, 'PATCH', `/purchase-orders/${ID}/approve`));
+  assert.ok(customRoleAllows([...perms, 'procurement.approve'], 'PATCH', `/purchase-orders/${ID}/approve`));
+  // Deleting a draft and archiving a supplier are deletes; restoring is an edit.
+  assert.ok(!customRoleAllows(['pages.v2', RIGHTS_V1, 'page:/procurement', 'procurement.edit'], 'DELETE', `/purchase-orders/${ID}`));
+  assert.ok(customRoleAllows(['pages.v2', RIGHTS_V1, 'page:/procurement', 'procurement.edit'], 'PATCH', `/suppliers/${ID}/restore`));
+});
