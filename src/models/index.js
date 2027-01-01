@@ -662,6 +662,8 @@ const orderSchema = new Schema({
   customer_email:   String,
   customer_phone:   String,
   delivery_address: String,
+  // What the customer wrote when asking, or a note kept by staff.
+  notes:            { type: String, default: '' },
   subtotal:         { type: Number, default: 0 },
   tax_amount:       { type: Number, default: 0 },
   total:            { type: Number, default: 0 },

@@ -1145,6 +1145,8 @@ router.get('/service-requests',               authenticate, requireTenant, servi
 router.get('/service-requests/:id',           authenticate, requireTenant, serviceManagers, serviceRequests.get);
 router.post('/service-requests/:id/quote',    authenticate, requireTenant, serviceManagers, serviceRequests.quote);
 router.patch('/service-requests/:id/stage',   authenticate, requireTenant, serviceManagers, serviceRequests.setStage);
+router.put('/service-requests/:id',           authenticate, requireTenant, serviceManagers, serviceRequests.update);
+router.delete('/service-requests/:id',        authenticate, requireTenant, serviceManagers, serviceRequests.remove);
 
 router.get('/labour/board',      authenticate, requireTenant, requireFeature('projects'), projectManagers, labour.board);
 router.get('/labour/by-project', authenticate, requireTenant, requireFeature('projects'), projectManagers, labour.byProject);

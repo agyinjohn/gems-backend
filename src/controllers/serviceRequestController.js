@@ -421,6 +421,59 @@ const setStage = async (req, res) => {
   res.json({ success: true, data: shape(order.toJSON()) });
 };
 
+/**
+ * Correct a request: who asked, how to reach them, their note, and what they
+ * said about each service. The services and prices are changed through the
+ * quote, so what the client agreed to is always what they were sent.
+ */
+const update = async (req, res) => {
+  const order = await Order.findOne({ _id: req.params.id, ...scope(req), source: 'service_request' });
+  if (!order) return res.status(404).json({ success: false, message: 'Service request not found.' });
+  const b = req.body || {};
+  const text = (v, max) => String(v ?? '').trim().slice(0, max);
+  if (b.customer_name !== undefined) {
+    const name = text(b.customer_name, 120);
+    if (!name) return res.status(400).json({ success: false, message: 'Enter the client\'s name.' });
+    order.customer_name = name;
+  }
+  if (b.customer_phone !== undefined) {
+    const phone = text(b.customer_phone, 30);
+    if (!/^\+?[0-9 ()-]{7,30}$/.test(phone)) return res.status(400).json({ success: false, message: 'Enter a valid phone number.' });
+    order.customer_phone = phone;
+  }
+  if (b.customer_email !== undefined) {
+    const email = text(b.customer_email, 160);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: 'Enter a valid email address, or leave it empty.' });
+    order.customer_email = email || undefined;
+  }
+  if (b.notes !== undefined) order.notes = text(b.notes, 1000);
+  if (Array.isArray(b.specs)) {
+    for (const s of b.specs) {
+      const item = order.items.find((i) => String(i._id) === String(s.id));
+      if (item) item.spec = text(s.spec, 300);
+    }
+  }
+  await order.save();
+  await audit(req, 'UPDATE_SERVICE_REQUEST', 'sales', `${req.user.name} edited ${order.order_number}`, { reference: order.order_number });
+  res.json({ success: true, message: 'Request updated.', data: shape(order.toJSON()) });
+};
+
+/**
+ * Delete a request nobody has committed to: a test, a duplicate or spam from
+ * the public page. Once the client has accepted a price, paid, or it became a
+ * job, it is a piece of work with a history, and is cancelled instead.
+ */
+const remove = async (req, res) => {
+  const order = await Order.findOne({ _id: req.params.id, ...scope(req), source: 'service_request' });
+  if (!order) return res.status(404).json({ success: false, message: 'Service request not found.' });
+  if (order.payment_status === 'paid' || order.job_id || order.quote_status === 'accepted') {
+    return res.status(400).json({ success: false, message: 'The client has accepted, paid or the work has started, so this request is kept. Move it to Cancelled instead.' });
+  }
+  await order.deleteOne();
+  await audit(req, 'DELETE_SERVICE_REQUEST', 'sales', `${req.user.name} deleted ${order.order_number} (${order.customer_name})`, { reference: order.order_number });
+  res.json({ success: true, message: `${order.order_number} deleted.` });
+};
+
 /* ── Public: the client's answer ──────────────────────────────────────────── */
 
 /**
@@ -586,6 +639,7 @@ const confirmPayment = async (req, res) => {
 };
 
 module.exports = {
+  update, remove,
   publicServices,
   typeCatalogue,
   submitRequest,
