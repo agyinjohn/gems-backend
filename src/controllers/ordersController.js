@@ -77,8 +77,9 @@ const getOrders = async (req, res) => {
   const [data, [summary]] = await Promise.all([
     Order.find(filter).populate('created_by', 'name').sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit).limit(limit),
-    Order.aggregate([{ $match: filter }, { $group: { _id: null, count: { $sum: 1 }, value: { $sum: '$total' } } }]),
+    Order.aggregate([{ $match: filter }, { $group: { _id: null, count: { $sum: 1 }, value: { $sum: { $cond: [{ $eq: ['$status', 'cancelled'] }, 0, { $subtract: ['$total', { $ifNull: ['$refund_amount', 0] }] }] } } } }]),
   ]);
+  // Value leaves out cancelled and voided orders and money already refunded.
   const total = summary?.count || 0;
   res.json({
     success: true,
@@ -93,10 +94,8 @@ const getOrder = async (req, res) => {
   res.json({ success: true, data: order });
 };
 
-const createOrder = async (req, res) => {
-  const { customer_name, customer_email, customer_phone, delivery_address, items, customer_id, payment_status, payment_method } = req.body;
-  if (!customer_name || !items?.length) return res.status(400).json({ success: false, message: 'customer_name and items are required.' });
-
+/** Price and check each line of a staff-raised order. */
+async function buildOrderItems(req, items) {
   let subtotal = 0;
   const enrichedItems = [];
   let hasPhysicalItems = false;
@@ -136,6 +135,15 @@ const createOrder = async (req, res) => {
       revenue_account_code: p.revenue_account_code || null,
     });
   }
+
+  return { enrichedItems, subtotal, hasPhysicalItems, hasServiceItems };
+}
+
+const createOrder = async (req, res) => {
+  const { customer_name, customer_email, customer_phone, delivery_address, items, customer_id, payment_status, payment_method } = req.body;
+  if (!customer_name || !items?.length) return res.status(400).json({ success: false, message: 'customer_name and items are required.' });
+
+  const { enrichedItems, subtotal, hasPhysicalItems, hasServiceItems } = await buildOrderItems(req, items);
 
   const isPaid = payment_status !== 'pending';
   const branchId = await resolveWriteBranchId(req);
@@ -219,6 +227,12 @@ const updateOrderStatus = async (req, res) => {
     });
   }
 
+  if (order.status === 'cancelled') {
+    return res.status(400).json({ success: false, message: 'This order was cancelled and cannot change.' });
+  }
+  if (status === 'cancelled' && order.payment_status === 'paid') {
+    return res.status(400).json({ success: false, message: 'This order is paid. Void it instead, so the stock and the money are put back.' });
+  }
   order.status = status;
   await order.save();
 
@@ -720,5 +734,120 @@ const verifyPayment = async (req, res) => {
   }
 };
 
+/**
+ * Change an order. The customer's details can always be corrected. What was
+ * sold can only change while the order is unpaid, because nothing has left
+ * the shelf or reached the books yet; after that the order is voided instead.
+ */
+const updateOrder = async (req, res) => {
+  const order = await Order.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+  if (order.status === 'cancelled') return res.status(400).json({ success: false, message: 'A cancelled order cannot be changed.' });
+  const b = req.body || {};
+  const text = (v, max) => String(v ?? '').trim().slice(0, max);
+
+  if (b.customer_name !== undefined) {
+    const name = text(b.customer_name, 120);
+    if (!name) return res.status(400).json({ success: false, message: 'Customer name is required.' });
+    order.customer_name = name;
+  }
+  if (b.customer_phone !== undefined) order.customer_phone = text(b.customer_phone, 30);
+  if (b.customer_email !== undefined) order.customer_email = text(b.customer_email, 160);
+  if (b.delivery_address !== undefined) order.delivery_address = text(b.delivery_address, 300);
+  if (b.customer_id !== undefined) order.customer_id = b.customer_id || null;
+
+  if (Array.isArray(b.items)) {
+    if (order.payment_status !== 'pending' || order.status !== 'pending' || order.source !== 'internal') {
+      return res.status(400).json({ success: false, message: 'Items can only be changed on an unpaid order that has not started. Void it and raise a new one.' });
+    }
+    const lines = b.items.filter(i => i.product_id && Number(i.quantity) > 0);
+    if (!lines.length) return res.status(400).json({ success: false, message: 'An order needs at least one item.' });
+    const built = await buildOrderItems(req, lines);
+    order.items = built.enrichedItems;
+    order.subtotal = built.subtotal;
+    order.total = built.subtotal;
+  }
+
+  await order.save();
+  await audit(req, 'UPDATE_ORDER', 'orders', `${req.user.name} edited order ${order.order_number}`, { order_number: order.order_number });
+  res.json({ success: true, message: 'Order updated.', data: order });
+};
+
+/**
+ * Void an order. Unpaid: it is simply cancelled. Paid: everything still on it
+ * goes back — the stock to the shelf and its batches, the money out of the
+ * payment log and the books — and it is kept, marked void, as the record.
+ */
+const voidOrder = async (req, res) => {
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  if (!reason) return res.status(400).json({ success: false, message: 'Say why the order is being voided.' });
+  const order = await Order.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+  if (order.status === 'cancelled') return res.status(400).json({ success: false, message: 'This order is already void.' });
+  if (order.paystack_settled || order.split_settled) {
+    return res.status(400).json({ success: false, message: 'This order was paid online through Paystack. Refund the customer in Paystack first, then record the refund on the sales counter.' });
+  }
+
+  let returned = 0;
+  if (order.payment_status === 'paid') {
+    const { costOfItems } = require('../services/costOfSales');
+    let cogs = 0;
+    for (const item of order.items) {
+      const qty = item.quantity - (item.refunded_qty || 0);
+      if (qty <= 0) continue;
+      returned += item.unit_price * qty;
+      cogs += (await costOfItems(req.tenant_id, [{ product_id: item.product_id, quantity: qty, item_type: item.item_type }])).total;
+      item.refunded_qty = item.quantity;
+      if (item.item_type === 'service') continue;
+      const sold = await Product.findById(item.product_id);
+      if (!sold) continue;
+      const lines = await stockLines({ tenantId: req.tenant_id, product: sold, quantity: qty, variantKey: item.variant_key });
+      for (const line of lines) {
+        if (line.variant_key) {
+          await Product.updateOne({ _id: line.product_id, 'variants.key': line.variant_key }, { $inc: { 'variants.$.stock_qty': line.quantity } });
+        }
+        await adjustBranchStock(Product, line.product_id, order.branch_id, line.quantity);
+        const backTo = await lots.onReturn({ tenantId: req.tenant_id, orderId: order._id, productId: line.product_id, qty: line.quantity });
+        const unitsBack = await lots.markReturned({ tenantId: req.tenant_id, productId: line.product_id, orderId: order._id, qty: line.quantity, ref: `VOID-${order.order_number}`, byName: req.user.name });
+        await StockMovement.create({
+          tenant_id: req.tenant_id, branch_id: order.branch_id || null, product_id: line.product_id,
+          type: 'return', quantity: line.quantity, reference: `VOID-${order.order_number}`,
+          notes: `Order voided: ${reason}`, order_id: order._id, created_by: req.user._id,
+          ...(backTo.length ? { batches: backTo } : {}), ...(unitsBack.length ? { serials: unitsBack } : {}),
+        });
+      }
+    }
+    returned = Math.round(returned * 100) / 100;
+    if (returned > 0) {
+      const ref = `VOID-${order.order_number}`;
+      await logPayment({
+        tenant_id: req.tenant_id, source: order.source === 'pos' ? 'pos' : 'internal_order', reference: ref,
+        amount: -returned, method: order.payment_method || 'cash', status: 'success', payer_name: order.customer_name,
+        description: `Order ${order.order_number} voided: ${reason}`, source_id: order._id, recorded_by: req.user._id,
+      });
+      await accounting.postSaleReturnEntry({
+        tenantId: req.tenant_id, amount: returned, cogsAmount: cogs, taxAmount: 0, reference: ref, date: new Date(),
+        sourceId: order._id, createdBy: req.user._id,
+        revenueAccountCode: order.items.some(i => i.item_type !== 'service') ? '4001' : '4010',
+      }).catch(err => console.error('[orders] Void GL failed:', err.message));
+      if (order.shift_id) {
+        const { recordShiftRefund } = require('../services/posService');
+        await recordShiftRefund(order.shift_id, returned, order.payment_method).catch(() => {});
+      }
+    }
+    order.refund_amount = (order.refund_amount || 0) + returned;
+    order.payment_status = 'refunded';
+    order.markModified('items');
+  }
+
+  order.status = 'cancelled';
+  order.void_reason = reason;
+  order.voided_at = new Date();
+  order.voided_by = req.user._id;
+  await order.save();
+  await audit(req, 'VOID_ORDER', 'orders', `${req.user.name} voided order ${order.order_number}: ${reason}`, { order_number: order.order_number, returned });
+  res.json({ success: true, message: returned > 0 ? 'Order voided. Stock and money have been put back.' : 'Order cancelled.', data: order });
+};
+
 module.exports = {
-  getStorefrontProduct, getOrders, getOrder, createOrder, updateOrderStatus, getStorefrontProducts, initiateCheckout, verifyPayment, deductItemStock };
+  getStorefrontProduct, getOrders, getOrder, createOrder, updateOrder, voidOrder, updateOrderStatus, getStorefrontProducts, initiateCheckout, verifyPayment, deductItemStock };

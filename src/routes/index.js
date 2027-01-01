@@ -814,6 +814,8 @@ router.get('/orders/:id/invoice', authenticate, requireTenant, async (req, res) 
 router.get('/orders/:id', authenticate, requireTenant, orders.getOrder);
 router.post('/orders', authenticate, requireTenant, authorize('business_owner', 'sales_staff'), orders.createOrder);
 router.patch('/orders/:id/status', authenticate, requireTenant, authorize('business_owner', 'sales_staff'), orders.updateOrderStatus);
+router.put('/orders/:id', authenticate, requireTenant, authorize('business_owner', 'branch_manager', 'sales_staff'), orders.updateOrder);
+router.post('/orders/:id/void', authenticate, requireTenant, authorize('business_owner', 'branch_manager'), orders.voidOrder);
 router.patch('/orders/:id/pay', authenticate, requireTenant, authorize('business_owner', 'sales_staff', 'accountant'), async (req, res) => {
   const { payment_method } = req.body;
   const order = await Order.findOne({ _id: req.params.id, tenant_id: req.tenant_id, payment_status: 'pending', source: 'internal' });
@@ -1459,6 +1461,7 @@ router.delete('/storefront/cart/:cartId', async (req, res) => {
 router.get('/money/options',                        authenticate, requireTenant, moneyCtl.options);
 router.post('/money/received',                      authenticate, requireTenant, moneyCtl.recordReceived);
 router.post('/money/received/:id/void',             authenticate, requireTenant, moneyCtl.voidReceived);
+router.put('/money/received/:id',                   authenticate, requireTenant, moneyCtl.updateReceived);
 router.get('/money/expenses',                       authenticate, requireTenant, moneyCtl.listExpenses);
 router.post('/money/expenses',                      authenticate, requireTenant, moneyCtl.recordExpense);
 router.get('/money/receipts/:kind/:id',             authenticate, requireTenant, moneyCtl.receipt);

@@ -733,6 +733,10 @@ const orderSchema = new Schema({
   split_settled:    { type: Boolean, default: false },
   subaccount_code:  String,
   refund_amount:    { type: Number, default: 0 },
+  // Set when the order is voided: why, when and by whom.
+  void_reason:      { type: String, default: '' },
+  voided_at:        Date,
+  voided_by:        { type: Schema.Types.ObjectId, ref: 'User' },
   discount_amount:  { type: Number, default: 0 },
   coupon_code:      String,
   shift_id:         { type: Schema.Types.ObjectId, ref: 'PosShift' },
