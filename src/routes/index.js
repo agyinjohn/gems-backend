@@ -1502,6 +1502,8 @@ router.post('/money/received/:id/void',             authenticate, requireTenant,
 router.put('/money/received/:id',                   authenticate, requireTenant, moneyCtl.updateReceived);
 router.get('/money/expenses',                       authenticate, requireTenant, moneyCtl.listExpenses);
 router.post('/money/expenses',                      authenticate, requireTenant, moneyCtl.recordExpense);
+router.get('/money/expense-work',                   authenticate, requireTenant, moneyCtl.expenseWork);
+router.get('/money/expenses-for/:type/:id',         authenticate, requireTenant, moneyCtl.expensesForWork);
 router.get('/money/receipts/:kind/:id',             authenticate, requireTenant, moneyCtl.receipt);
 router.post('/money/expense-requests/:id/approve',  authenticate, requireTenant, moneyCtl.approveExpense);
 router.post('/money/expense-requests/:id/reject',   authenticate, requireTenant, moneyCtl.rejectExpense);

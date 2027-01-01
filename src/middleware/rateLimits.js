@@ -68,6 +68,10 @@ module.exports = {
   companyExport: make({ windowMs: HOUR, max: 5, key: (req) => `export|${req.user?._id || ip(req)}`,
     message: 'Several exports were made in the last hour. Please wait a while before the next.' }),
 
+  // Clearing company data: the owner types their password each time.
+  dataClear: make({ windowMs: HOUR, max: 10, key: (req) => `clear|${req.user?._id || ip(req)}`,
+    message: 'Data was cleared several times in the last hour. Please wait a while before the next.' }),
+
   // Uploads to the documents library.
   documentUpload: make({ windowMs: HOUR, max: 60, key: (req) => `docs|${req.user?._id || ip(req)}`,
     message: 'Many documents were uploaded in the last hour. Please wait a little before adding more.' }),

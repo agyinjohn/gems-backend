@@ -1,4 +1,6 @@
 const { Order, Product, Customer, Lead, Employee, Expense, PurchaseOrder, Attendance, LeaveRequest, PayrollRun, StockMovement, Supplier } = require('../models');
+// Only physical products carry stock; services and bundles never run low.
+const STOCKED = { $nin: ['service', 'bundle'] };
 
 /**
  * The window the money figures cover.
@@ -143,21 +145,21 @@ const getDashboard = async (req, res) => {
         : Product.countDocuments({ tenant_id: tid, is_active: true }),
       // Low stock: branch qty <= threshold
       activeBranchId
-        ? Product.countDocuments({ tenant_id: tid, is_active: true, branch_stock: { $elemMatch: { branch_id: bf.branch_id, $expr: { $and: [{ $lte: ['$$this.qty', '$low_stock_threshold'] }, { $gt: ['$$this.qty', 0] }] } } } })
-        : Product.countDocuments({ tenant_id: tid, is_active: true, $expr: { $and: [{ $lte: ['$stock_qty', '$low_stock_threshold'] }, { $gt: ['$stock_qty', 0] }] } }),
+        ? Product.countDocuments({ tenant_id: tid, item_type: STOCKED, is_active: true, branch_stock: { $elemMatch: { branch_id: bf.branch_id, $expr: { $and: [{ $lte: ['$$this.qty', '$low_stock_threshold'] }, { $gt: ['$$this.qty', 0] }] } } } })
+        : Product.countDocuments({ tenant_id: tid, item_type: STOCKED, is_active: true, $expr: { $and: [{ $lte: ['$stock_qty', '$low_stock_threshold'] }, { $gt: ['$stock_qty', 0] }] } }),
       // Out of stock at branch
       activeBranchId
-        ? Product.countDocuments({ tenant_id: tid, is_active: true, branch_stock: { $elemMatch: { branch_id: bf.branch_id, qty: 0 } } })
-        : Product.countDocuments({ tenant_id: tid, is_active: true, stock_qty: 0 }),
+        ? Product.countDocuments({ tenant_id: tid, item_type: STOCKED, is_active: true, branch_stock: { $elemMatch: { branch_id: bf.branch_id, qty: 0 } } })
+        : Product.countDocuments({ tenant_id: tid, item_type: STOCKED, is_active: true, stock_qty: 0 }),
       // Healthy stock at branch
       activeBranchId
-        ? Product.countDocuments({ tenant_id: tid, is_active: true, branch_stock: { $elemMatch: { branch_id: bf.branch_id, $expr: { $gt: ['$$this.qty', '$low_stock_threshold'] } } } })
-        : Product.countDocuments({ tenant_id: tid, is_active: true, $expr: { $gt: ['$stock_qty', '$low_stock_threshold'] } }),
+        ? Product.countDocuments({ tenant_id: tid, item_type: STOCKED, is_active: true, branch_stock: { $elemMatch: { branch_id: bf.branch_id, $expr: { $gt: ['$$this.qty', '$low_stock_threshold'] } } } })
+        : Product.countDocuments({ tenant_id: tid, item_type: STOCKED, is_active: true, $expr: { $gt: ['$stock_qty', '$low_stock_threshold'] } }),
       StockMovement.find({ tenant_id: tid, ...bf }).sort({ createdAt: -1 }).limit(12).populate('product_id', 'name'),
       // Low stock items list — show branch qty when scoped
       activeBranchId
         ? Product.aggregate([
-            { $match: { tenant_id: tid, is_active: true, 'branch_stock.branch_id': bf.branch_id } },
+            { $match: { tenant_id: tid, item_type: STOCKED, is_active: true, 'branch_stock.branch_id': bf.branch_id } },
             { $addFields: { branch_entry: { $arrayElemAt: [{ $filter: { input: '$branch_stock', as: 'e', cond: { $eq: ['$$e.branch_id', bf.branch_id] } } }, 0] } } },
             { $addFields: { branch_qty: { $ifNull: ['$branch_entry.qty', 0] } } },
             { $match: { $expr: { $lte: ['$branch_qty', '$low_stock_threshold'] } } },
@@ -165,7 +167,7 @@ const getDashboard = async (req, res) => {
             { $limit: 10 },
             { $project: { name: 1, sku: 1, stock_qty: '$branch_qty', low_stock_threshold: 1, cost_price: 1 } },
           ])
-        : Product.find({ tenant_id: tid, is_active: true, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] } }).sort('stock_qty').limit(10).select('name stock_qty low_stock_threshold sku cost_price'),
+        : Product.find({ tenant_id: tid, item_type: STOCKED, is_active: true, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] } }).sort('stock_qty').limit(10).select('name stock_qty low_stock_threshold sku cost_price'),
       // Inventory value — use branch qty when scoped
       activeBranchId
         ? Product.aggregate([
@@ -311,12 +313,12 @@ const getDashboard = async (req, res) => {
       : Product.countDocuments({ tenant_id: tid, is_active: true }),
     activeBranchId
       ? Product.aggregate([
-          { $match: { tenant_id: tid, is_active: true, 'branch_stock.branch_id': bf.branch_id } },
+          { $match: { tenant_id: tid, item_type: STOCKED, is_active: true, 'branch_stock.branch_id': bf.branch_id } },
           { $addFields: { bqty: { $ifNull: [{ $arrayElemAt: [{ $filter: { input: '$branch_stock', as: 'e', cond: { $eq: ['$$e.branch_id', bf.branch_id] } } }, 0] }, { qty: 0 }] } } },
           { $match: { $expr: { $lte: ['$bqty.qty', '$low_stock_threshold'] } } },
           { $count: 'total' },
         ]).then(r => r[0]?.total || 0)
-      : Product.countDocuments({ tenant_id: tid, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] }, is_active: true }),
+      : Product.countDocuments({ tenant_id: tid, item_type: STOCKED, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] }, is_active: true }),
     Customer.countDocuments({ tenant_id: tid, ...bf }),
     Lead.countDocuments({ tenant_id: tid, ...bf, stage: { $nin: ['won', 'lost'] } }),
     Employee.countDocuments({ tenant_id: tid, ...bf, status: 'active' }),

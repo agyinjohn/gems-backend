@@ -3,6 +3,7 @@ const {
   ProjectTaskActivity, ProjectSprint, ProjectRelease, ProjectRisk, ProjectTemplate, ProjectClientRequest, ProjectDiary, ProjectDocument, ProjectBaseline, ProjectEotClaim, ProjectMessage, ProjectReport,
   Customer, Employee, Expense, PurchaseOrder, Invoice, RecurringInvoice,
 } = require('../models');
+const lastNumber = require('../utils/lastNumber');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const projectService = require('../services/projectService');
 const deps = require('../services/taskDependencies');
@@ -1442,7 +1443,7 @@ const createProgressInvoice = async (req, res) => {
   const retention = projectService.round2(workValue * (retentionPct / 100));
   const total = projectService.round2(workValue - retention);
 
-  const count = await Invoice.countDocuments({ tenant_id: req.tenant_id });
+  const count = await lastNumber(Invoice, req.tenant_id, 'invoice_number', 'INV-');
   const invoice = await Invoice.create({
     tenant_id: req.tenant_id,
     branch_id: project.branch_id,
@@ -1521,7 +1522,7 @@ const releaseRetention = async (req, res) => {
     });
   }
 
-  const count = await Invoice.countDocuments({ tenant_id: req.tenant_id });
+  const count = await lastNumber(Invoice, req.tenant_id, 'invoice_number', 'INV-');
   const invoice = await Invoice.create({
     tenant_id: req.tenant_id,
     branch_id: project.branch_id,

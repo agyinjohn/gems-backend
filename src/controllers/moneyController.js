@@ -11,7 +11,7 @@
  *
  * Branch-bound users always record for, and see, their own branch.
  */
-const { PaymentLog, Expense, ExpenseRequest, Account, Branch } = require('../models');
+const { PaymentLog, Expense, ExpenseRequest, Account, Branch, Project, Job, Contract } = require('../models');
 const accounting = require('../services/accountingService');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const { notifyLater, money } = require('../services/staffNotifyService');
@@ -243,6 +243,71 @@ exports.updateReceived = async (req, res) => {
 };
 
 // ── expenses ────────────────────────────────────────────────────────────────
+// What an expense can be for: the work whose cost it adds to.
+const WORK = {
+  project: { field: 'project_id', model: () => Project, open: { status: { $nin: ['cancelled', 'closed'] } }, name: (d) => `${d.code ? `${d.code} · ` : ''}${d.name}`, select: 'code name status' },
+  job: { field: 'job_id', model: () => Job, open: { status: { $ne: 'cancelled' } }, name: (d) => `${d.code ? `${d.code} · ` : ''}${d.title}`, select: 'code title status' },
+  contract: { field: 'contract_id', model: () => Contract, open: { status: { $nin: ['terminated', 'cancelled'] } }, name: (d) => `${d.contract_number ? `${d.contract_number} · ` : ''}${d.title}`, select: 'contract_number title status' },
+};
+
+/** Reads { for_type, for_id } into the field to store, checking the work is this business's. */
+async function readWork(tenantId, body) {
+  const b = body || {};
+  if (!b.for_type && !b.for_id) return {};
+  const w = WORK[b.for_type];
+  if (!w || !b.for_id || !/^[a-f0-9]{24}$/i.test(String(b.for_id))) return { error: 'Choose the project, job or contract this is for.' };
+  const found = await w.model().exists({ _id: b.for_id, tenant_id: tenantId });
+  if (!found) return { error: 'That project, job or contract was not found.' };
+  return { [w.field]: found._id };
+}
+
+/** Names for the work that a list of expenses is for. */
+async function workNames(rows) {
+  const out = {};
+  for (const [type, w] of Object.entries(WORK)) {
+    const ids = [...new Set(rows.map((r) => r[w.field]).filter(Boolean).map(String))];
+    if (!ids.length) continue;
+    const docs = await w.model().find({ _id: { $in: ids } }).select(w.select).lean();
+    for (const d of docs) out[String(d._id)] = { type, id: String(d._id), name: w.name(d) };
+  }
+  return out;
+}
+const workOf = (r, names) => {
+  const id = r.project_id || r.job_id || r.contract_id;
+  return id ? names[String(id)] || null : null;
+};
+
+/** Open projects, jobs and contracts to pick from when recording an expense. */
+exports.expenseWork = async (req, res) => {
+  if (!canRecord(req.user)) return bad(res, 'You cannot record expenses.', 403);
+  const data = {};
+  for (const [type, w] of Object.entries(WORK)) {
+    const docs = await w.model().find({ tenant_id: req.tenant_id, ...w.open }).select(w.select).sort({ createdAt: -1 }).limit(300).lean();
+    data[type] = docs.map((d) => ({ id: String(d._id), name: w.name(d) }));
+  }
+  res.json({ success: true, data });
+};
+
+/** The expenses booked against one job, contract or project, with their total. */
+exports.expensesForWork = async (req, res) => {
+  if (!canRecord(req.user)) return bad(res, 'You cannot see expenses.', 403);
+  const w = WORK[req.params.type];
+  if (!w) return bad(res, 'Unknown kind of work.', 404);
+  if (!/^[a-f0-9]{24}$/i.test(req.params.id)) return bad(res, 'Not found.', 404);
+  const rows = await Expense.find({ tenant_id: req.tenant_id, [w.field]: req.params.id })
+    .select('-receipt.file').populate('created_by', 'name').sort({ expense_date: -1 }).limit(500).lean();
+  const waiting = await ExpenseRequest.find({ tenant_id: req.tenant_id, [w.field]: req.params.id, status: 'pending' }).select('-receipt.file').sort({ createdAt: -1 }).lean();
+  const total = Math.round(rows.reduce((t, e) => t + e.amount, 0) * 100) / 100;
+  res.json({
+    success: true,
+    data: {
+      total,
+      expenses: rows.map((e) => ({ id: String(e._id), title: e.title, category: e.category || 'other', amount: e.amount, method: e.method || null, date: e.expense_date, recorded_by: e.created_by?.name || '', has_receipt: !!e.receipt?.name })),
+      pending: waiting.map((r) => ({ id: String(r._id), title: r.title, amount: r.amount, date: r.expense_date, recorded_by: r.created_by_name || '' })),
+    },
+  });
+};
+
 function readExpense(body) {
   const b = body || {};
   const title = str(b.title, 200);
@@ -272,6 +337,9 @@ async function bookExpense(tenantId, branchId, fields, createdBy, approvedBy) {
     expense_date: fields.expense_date,
     receipt: fields.receipt || null,
     method: fields.method,
+    project_id: fields.project_id || undefined,
+    job_id: fields.job_id || undefined,
+    contract_id: fields.contract_id || undefined,
     created_by: createdBy,
     approved_by: approvedBy || undefined,
   });
@@ -301,6 +369,9 @@ exports.recordExpense = async (req, res) => {
   if (!canRecord(req.user)) return bad(res, 'You cannot record expenses.', 403);
   const fields = readExpense(req.body);
   if (fields.error) return bad(res, fields.error);
+  const work = await readWork(req.tenant_id, req.body);
+  if (work.error) return bad(res, work.error);
+  Object.assign(fields, work);
   const branchId = await resolveWriteBranchId(req);
 
   if (isApprover(req.user)) {
@@ -373,7 +444,9 @@ exports.listExpenses = async (req, res) => {
     Expense.find({ tenant_id: req.tenant_id, ...bf, expense_date: { $gte: from, $lte: to } })
       .select('-receipt.file').populate('created_by', 'name').sort({ expense_date: -1 }).limit(500).lean(),
   ]);
+  const work = await workNames([...pending, ...decided, ...expenses]);
   const booked = expenses.map((e) => ({
+    for: workOf(e, work),
     id: String(e._id),
     kind: 'expense',
     status: 'approved',
@@ -396,8 +469,8 @@ exports.listExpenses = async (req, res) => {
     success: true,
     data: {
       from, to,
-      pending: pending.map((r) => requestView(r, names)),
-      rejected: decided.map((r) => requestView(r, names)),
+      pending: pending.map((r) => ({ ...requestView(r, names), for: workOf(r, work) })),
+      rejected: decided.map((r) => ({ ...requestView(r, names), for: workOf(r, work) })),
       expenses: booked,
       total,
       pending_total: Math.round(pending.reduce((s, r) => s + r.amount, 0) * 100) / 100,

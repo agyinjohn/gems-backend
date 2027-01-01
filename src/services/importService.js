@@ -16,6 +16,7 @@ const {
   Product, Category, StockMovement, Branch, Customer, Supplier, Employee, Department,
   Invoice, VendorBill, Account, JournalEntry,
 } = require('../models');
+const lastNumber = require('../utils/lastNumber');
 const accounting = require('./accountingService');
 const { uniqueSlug } = require('../utils/slug');
 const { adjustBranchStock } = require('../utils/branchStock');
@@ -520,7 +521,7 @@ KINDS.supplier_balances = {
     }
     let bill = null;
     for (let attempt = 0; attempt < 6 && !bill; attempt++) {
-      const count = await VendorBill.countDocuments({ tenant_id: ctx.tenantId });
+      const count = await lastNumber(VendorBill, ctx.tenantId, 'bill_number', 'BILL-');
       bill = await VendorBill.create({
         tenant_id: ctx.tenantId, branch_id: ctx.branchId, bill_number: `BILL-${String(count + 1 + attempt).padStart(5, '0')}`,
         vendor_name: p.name, supplier_id: supplierId, issue_date: p.issue, due_date: p.due,

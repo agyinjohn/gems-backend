@@ -871,6 +871,9 @@ const expenseSchema = new Schema({
   // Set when this belongs to a project, so project cost is read off the
   // records already kept rather than a parallel ledger that drifts.
   project_id:   { type: Schema.Types.ObjectId, ref: 'Project' },
+  // Or to a job or a contract: what it cost to deliver that work.
+  job_id:       { type: Schema.Types.ObjectId, ref: 'Job' },
+  contract_id:  { type: Schema.Types.ObjectId, ref: 'Contract' },
   journal_entry_id:  { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   created_by:        { type: Schema.Types.ObjectId, ref: 'User' },
   method:            { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'] },
@@ -879,6 +882,8 @@ const expenseSchema = new Schema({
 expenseSchema.index({ tenant_id: 1, expense_date: -1 });
 expenseSchema.index({ tenant_id: 1, branch_id: 1, expense_date: -1 });
 expenseSchema.index({ tenant_id: 1, project_id: 1 });
+expenseSchema.index({ tenant_id: 1, job_id: 1 }, { sparse: true });
+expenseSchema.index({ tenant_id: 1, contract_id: 1 }, { sparse: true });
 
 // EXPENSE REQUEST — an expense a manager recorded, waiting for the owner or
 // accountant. It only becomes an Expense (and so reaches reports, the
@@ -894,6 +899,10 @@ const expenseRequestSchema = new Schema({
   expense_date: { type: Date, default: Date.now },
   method:       { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'card', 'cheque'], default: 'cash' },
   receipt:      { file: String, mime_type: String, name: String },
+  // The work it is for, carried onto the expense once approved.
+  project_id:   { type: Schema.Types.ObjectId, ref: 'Project' },
+  job_id:       { type: Schema.Types.ObjectId, ref: 'Job' },
+  contract_id:  { type: Schema.Types.ObjectId, ref: 'Contract' },
   status:       { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
   created_by:   { type: Schema.Types.ObjectId, ref: 'User', required: true },
   created_by_name: String,

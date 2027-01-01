@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const lastNumber = require('../utils/lastNumber');
 const { Tenant, Product, Order, Customer } = require('../models');
 const { notifyLater } = require('../services/staffNotifyService');
 const {
@@ -226,7 +227,7 @@ const submitRequest = async (req, res) => {
 
   const subtotal = round2(items.reduce((s, i) => s + i.total, 0));
   const serviceType = types.typeForLines(services);
-  const count = await Order.countDocuments({ tenant_id: store._id });
+  const count = await lastNumber(Order, store._id, 'order_number', 'SRQ-');
   const order = await Order.create({
     tenant_id: store._id,
     order_number: `SRQ-${String(count + 1).padStart(5, '0')}`,

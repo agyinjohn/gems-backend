@@ -1,4 +1,5 @@
 const express = require('express');
+const lastNumber = require('../utils/lastNumber');
 const router = express.Router();
 const { authenticate, authorize, requireTenant } = require('../middleware/auth');
 const { requireFeature } = require('../middleware/featureFlags');
@@ -711,7 +712,7 @@ router.post('/invoices', authorize('business_owner', 'accountant', 'sales_staff'
   });
   const total = subtotal + tax_amount;
 
-  const count = await Invoice.countDocuments({ tenant_id: req.tenant_id });
+  const count = await lastNumber(Invoice, req.tenant_id, 'invoice_number', 'INV-');
   // Branch follows the linked order when present, else the actor's write branch.
   let branch_id = await resolveWriteBranchId(req);
   if (order_id) {
@@ -901,7 +902,7 @@ router.post('/credit-notes', authorize('business_owner', 'accountant'), async (r
   if (inv.status === 'void') return res.status(400).json({ success: false, message: 'Cannot credit a voided invoice.' });
 
   const creditAmt = Math.min(parseFloat(amount), inv.amount_paid);
-  const count = await CreditNote.countDocuments({ tenant_id: req.tenant_id });
+  const count = await lastNumber(CreditNote, req.tenant_id, 'credit_note_number', 'CN-');
   const cn = await CreditNote.create({
     tenant_id: req.tenant_id,
     branch_id: inv.branch_id || null,
@@ -1303,7 +1304,7 @@ router.post('/vendor-bills', authorize('business_owner', 'accountant'), async (r
     return { ...l, total: lineTotal + lineTax };
   });
   const total = subtotal + tax_amount;
-  const count = await VendorBill.countDocuments({ tenant_id: req.tenant_id });
+  const count = await lastNumber(VendorBill, req.tenant_id, 'bill_number', 'BILL-');
   const bill = await VendorBill.create({
     tenant_id: req.tenant_id,
     branch_id: await resolveWriteBranchId(req),
