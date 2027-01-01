@@ -742,6 +742,7 @@ const verifyPayment = async (req, res) => {
 const updateOrder = async (req, res) => {
   const order = await Order.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
   if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+  if (order.source === 'service_request') return res.status(400).json({ success: false, message: 'This is a service request. Change or cancel it on the Service requests page.' });
   if (order.status === 'cancelled') return res.status(400).json({ success: false, message: 'A cancelled order cannot be changed.' });
   const b = req.body || {};
   const text = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -783,6 +784,7 @@ const voidOrder = async (req, res) => {
   if (!reason) return res.status(400).json({ success: false, message: 'Say why the order is being voided.' });
   const order = await Order.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
   if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
+  if (order.source === 'service_request') return res.status(400).json({ success: false, message: 'This is a service request. Change or cancel it on the Service requests page.' });
   if (order.status === 'cancelled') return res.status(400).json({ success: false, message: 'This order is already void.' });
   if (order.paystack_settled || order.split_settled) {
     return res.status(400).json({ success: false, message: 'This order was paid online through Paystack. Refund the customer in Paystack first, then record the refund on the sales counter.' });
