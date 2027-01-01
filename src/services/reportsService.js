@@ -4,6 +4,9 @@ const {
   PurchaseOrder, Customer, Lead, StockMovement, PosShift, Branch,
   JournalEntry,
 } = require('../models');
+// Only physical products carry stock; services and bundles never run low.
+const STOCKED = { $nin: ['service', 'bundle'] };
+const isStocked = (p) => !['service', 'bundle'].includes(p.item_type);
 
 const MONTHS = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -184,6 +187,7 @@ async function getOverview(tenantId, query) {
     Product.countDocuments({
       tenant_id: tenantId,
       is_active: true,
+      item_type: STOCKED,
       $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] },
       ...branchFilter(branchId),
     }),
@@ -415,7 +419,7 @@ async function getInventoryReport(tenantId, query) {
       { $match: productMatch },
       { $group: { _id: null, total: { $sum: { $multiply: ['$cost_price', '$stock_qty'] } } } },
     ]),
-    Product.find({ ...productMatch, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] } })
+    Product.find({ ...productMatch, item_type: STOCKED, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] } })
       .sort('stock_qty')
       .limit(15)
       .select('name sku stock_qty low_stock_threshold cost_price price'),
@@ -473,8 +477,8 @@ async function getInventoryReport(tenantId, query) {
   return {
     period: { from, to },
     total_products: products.length,
-    out_of_stock: products.filter((p) => p.stock_qty === 0).length,
-    low_stock_count: products.filter((p) => p.stock_qty <= p.low_stock_threshold && p.stock_qty > 0).length,
+    out_of_stock: products.filter((p) => isStocked(p) && p.stock_qty === 0).length,
+    low_stock_count: products.filter((p) => isStocked(p) && p.stock_qty <= p.low_stock_threshold && p.stock_qty > 0).length,
     total_value: valueAgg[0]?.total || 0,
     low_stock: lowStock,
     by_category: byCat.map((c) => ({ category: c._id, value: c.value, count: c.count })),
@@ -728,7 +732,7 @@ async function getDailySales(tenantId, query) {
     // Recent orders (all statuses, newest first)
     Order.find(allTodayMatch).sort({ createdAt: -1 }).limit(20).select('order_number customer_name total status payment_status source payment_method createdAt items').lean(),
     // Low stock alerts
-    Product.find({ tenant_id: tenantId, is_active: true, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] }, ...bf })
+    Product.find({ tenant_id: tenantId, is_active: true, item_type: STOCKED, $expr: { $lte: ['$stock_qty', '$low_stock_threshold'] }, ...bf })
       .sort('stock_qty').limit(8).select('name sku stock_qty low_stock_threshold').lean(),
     // Today's expenses
     Expense.aggregate([{ $match: { tenant_id: tenantId, expense_date: { $gte: todayStart, $lte: todayEnd }, ...bf } }, { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } }]),
