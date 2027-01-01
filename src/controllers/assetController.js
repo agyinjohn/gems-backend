@@ -177,6 +177,12 @@ const updateAsset = async (req, res) => {
   const allowed = ['name','category_id','description','purchase_date','purchase_value','current_value','condition','status','assigned_to','location_id','serial_number','warranty_expiry','notes','images','branch_id'];
   const update = {};
   allowed.forEach(k => { if (req.body[k] !== undefined) update[k] = req.body[k]; });
+  // The form sends '' for a blank choice or date; that means "none".
+  for (const k of ['category_id', 'assigned_to', 'location_id', 'branch_id', 'purchase_date', 'warranty_expiry']) {
+    if (update[k] === '') update[k] = null;
+  }
+  if (update.branch_id === null) delete update.branch_id;
+  if (update.purchase_value === '' || update.purchase_value === null) update.purchase_value = 0;
   if (req.body.paid_with !== undefined) {
     if (!PAID_WITH.includes(req.body.paid_with)) return res.status(400).json({ success: false, message: 'Choose how the asset was paid for.' });
     update.paid_with = req.body.paid_with;
