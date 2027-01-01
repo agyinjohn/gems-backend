@@ -415,6 +415,8 @@ const stockKeepers = authorize('business_owner','branch_manager','warehouse_staf
 router.get('/inventory/batches', authenticate, requireTenant, stockKeepers, lotCtl.listBatches);
 router.get('/inventory/batches/:id/trace', authenticate, requireTenant, stockKeepers, lotCtl.traceBatch);
 router.post('/inventory/batches/:id/write-off', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.writeOff);
+router.put('/inventory/batches/:id', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.updateBatch);
+router.put('/serials/:id', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.updateSerial);
 router.get('/serials', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.listSerials);
 router.get('/serials/lookup', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.lookup);
 router.post('/serials/:id/events', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','sales_staff'), lotCtl.addEvent);
@@ -1280,6 +1282,40 @@ router.post('/coupons', authenticate, requireTenant, requireFeature('storefront'
     expires_at: expires_at ? new Date(expires_at) : null,
   });
   res.status(201).json({ success: true, data });
+});
+/** Change a coupon, or switch it off for now without losing its use count. */
+router.put('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.edit'), async (req, res) => {
+  const coupon = await Coupon.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!coupon) return res.status(404).json({ success: false, message: 'Coupon not found.' });
+  const b = req.body || {};
+  if (b.code !== undefined) {
+    const code = String(b.code).toUpperCase().trim();
+    if (!/^[A-Z0-9_-]{2,30}$/.test(code)) return res.status(400).json({ success: false, message: 'Use 2 to 30 letters, numbers, dashes or underscores for the code.' });
+    if (code !== coupon.code && await Coupon.exists({ tenant_id: req.tenant_id, code, _id: { $ne: coupon._id } })) {
+      return res.status(409).json({ success: false, message: 'Another coupon already uses that code.' });
+    }
+    coupon.code = code;
+  }
+  if (b.discount_type !== undefined) {
+    if (!['percent', 'fixed'].includes(b.discount_type)) return res.status(400).json({ success: false, message: 'Choose percent or a fixed amount.' });
+    coupon.discount_type = b.discount_type;
+  }
+  if (b.discount_value !== undefined) {
+    const v = parseFloat(b.discount_value);
+    if (!(v > 0)) return res.status(400).json({ success: false, message: 'Enter a discount above zero.' });
+    coupon.discount_value = v;
+  }
+  if (coupon.discount_type === 'percent' && coupon.discount_value > 100) return res.status(400).json({ success: false, message: 'A percentage discount cannot be more than 100.' });
+  if (b.min_order_amount !== undefined) coupon.min_order_amount = Math.max(0, parseFloat(b.min_order_amount) || 0);
+  if (b.max_uses !== undefined) coupon.max_uses = Math.max(0, parseInt(b.max_uses, 10) || 0);
+  if (b.expires_at !== undefined) {
+    const d = b.expires_at ? new Date(b.expires_at) : null;
+    if (d && Number.isNaN(+d)) return res.status(400).json({ success: false, message: 'The expiry date is not valid.' });
+    coupon.expires_at = d;
+  }
+  if (typeof b.is_active === 'boolean') coupon.is_active = b.is_active;
+  await coupon.save();
+  res.json({ success: true, message: 'Coupon updated.', data: coupon });
 });
 router.delete('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await Coupon.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
