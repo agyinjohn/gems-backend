@@ -102,6 +102,21 @@ async function buildOrderItems(req, items) {
   let hasServiceItems = false;
 
   for (const item of items) {
+    // A line for something not kept in the catalogue (a one-off job, a part
+    // bought in for this customer): named and priced by hand, no stock moves.
+    if (!item.product_id) {
+      const name = String(item.description || item.product_name || '').trim().slice(0, 200);
+      const unit_price = Math.round(Number(item.unit_price) * 100) / 100;
+      const quantity = Number(item.quantity);
+      if (!name) throw { status: 400, message: 'Give each item a name, or pick one from your products.' };
+      if (!Number.isFinite(unit_price) || unit_price <= 0) throw { status: 400, message: `Enter a price for "${name}".` };
+      if (!Number.isFinite(quantity) || quantity <= 0) throw { status: 400, message: `Enter a quantity for "${name}".` };
+      const total = Math.round(unit_price * quantity * 100) / 100;
+      subtotal += total;
+      hasServiceItems = true;
+      enrichedItems.push({ product_id: null, product_name: name, quantity, unit_price, total, item_type: 'service', revenue_account_code: null });
+      continue;
+    }
     const p = await Product.findOne({ _id: item.product_id, tenant_id: req.tenant_id, is_active: true });
     if (!p) throw { status: 400, message: `Product ${item.product_id} not found.` };
 
@@ -143,6 +158,21 @@ const createOrder = async (req, res) => {
   const { customer_name, customer_email, customer_phone, delivery_address, items, customer_id, payment_status, payment_method } = req.body;
   if (!customer_name || !items?.length) return res.status(400).json({ success: false, message: 'customer_name and items are required.' });
 
+  // A sale made earlier and recorded now keeps the day it happened, so daily
+  // sales, reports and the books put it on the right date.
+  let soldAt = null;
+  if (req.body.sale_date) {
+    const v = String(req.body.sale_date);
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T12:00:00Z`) : null;
+    if (!d || Number.isNaN(+d)) return res.status(400).json({ success: false, message: 'The sale date is not valid.' });
+    // A day of slack either side of the server's date: the shop's "today" can
+    // be ahead of or behind UTC.
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    const tomorrowUtc = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    if (v > tomorrowUtc) return res.status(400).json({ success: false, message: 'The sale date cannot be in the future.' });
+    if (v < todayUtc) soldAt = d;
+  }
+
   const { enrichedItems, subtotal, hasPhysicalItems, hasServiceItems } = await buildOrderItems(req, items);
 
   const isPaid = payment_status !== 'pending';
@@ -168,6 +198,7 @@ const createOrder = async (req, res) => {
     source:         'internal',
     items:          enrichedItems,
     created_by:     req.user._id,
+    ...(soldAt ? { createdAt: soldAt } : {}),
   });
 
   if (isPaid) {
@@ -186,6 +217,7 @@ const createOrder = async (req, res) => {
       description: `Internal order ${order.order_number}`,
       source_id:   order._id,
       recorded_by: req.user._id,
+      ...(soldAt ? { createdAt: soldAt } : {}),
     });
     // The sale goes into the books now, the same as an order marked paid later.
     const { costOfItems } = require('../services/costOfSales');
@@ -193,7 +225,7 @@ const createOrder = async (req, res) => {
     const revenueAccountCode = hasPhysicalItems ? '4001' : hasServiceItems ? '4010' : '4001';
     await accounting.postSaleEntry({
       tenantId: req.tenant_id, amount: order.total, cogsAmount: cogs, taxAmount: order.tax_amount || 0,
-      reference: order.order_number, date: new Date(), sourceId: order._id, createdBy: req.user._id, revenueAccountCode,
+      reference: order.order_number, date: soldAt || new Date(), sourceId: order._id, createdBy: req.user._id, revenueAccountCode,
     }).catch((e) => console.error('[orders] sale not posted to the books:', e.message));
   }
 
@@ -769,7 +801,7 @@ const updateOrder = async (req, res) => {
     if (order.payment_status !== 'pending' || order.status !== 'pending' || order.source !== 'internal') {
       return res.status(400).json({ success: false, message: 'Items can only be changed on an unpaid order that has not started. Void it and raise a new one.' });
     }
-    const lines = b.items.filter(i => i.product_id && Number(i.quantity) > 0);
+    const lines = b.items.filter(i => (i.product_id || String(i.description || i.product_name || '').trim()) && Number(i.quantity) > 0);
     if (!lines.length) return res.status(400).json({ success: false, message: 'An order needs at least one item.' });
     const built = await buildOrderItems(req, lines);
     order.items = built.enrichedItems;
