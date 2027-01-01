@@ -1393,6 +1393,9 @@ const assetSchema = new Schema({
   description:     String,
   purchase_date:   Date,
   purchase_value:  { type: Number, default: 0 },
+  // How it was paid for: from Cash & Bank, on credit (Payables), or already
+  // owned / paid by the owner (capital). Unset on older assets means cash.
+  paid_with:       { type: String, enum: ['cash', 'credit', 'owner'] },
   current_value:   { type: Number, default: 0 },
   condition:       { type: String, enum: ['excellent','good','fair','poor','disposed'], default: 'good' },
   status:          { type: String, enum: ['active','under_repair','disposed','lost'], default: 'active' },
