@@ -111,6 +111,7 @@ const descriptions = {
   CREATE_EMPLOYEE:      (req) => `${req.user?.name} added employee "${req.body?.name}"`,
   UPDATE_EMPLOYEE:      (req) => `${req.user?.name} updated an employee record`,
   TERMINATE_EMPLOYEE:   (req) => `${req.user?.name} terminated an employee`,
+  REINSTATE_EMPLOYEE:   (req) => `${req.user?.name} reinstated an employee`,
   RUN_BULK_PAYROLL:     (req) => `${req.user?.name} ran bulk payroll`,
   MARK_ATTENDANCE:      (req) => `${req.user?.name} marked attendance`,
   CREATE_LEAVE_REQUEST: (req) => `${req.user?.name} submitted a leave request`,

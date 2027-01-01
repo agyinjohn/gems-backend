@@ -23,6 +23,15 @@ const createEmployee = async (req, res) => {
   res.status(201).json({ success: true, data });
 };
 
+const reinstateEmployee = async (req, res) => {
+  const { emp, was } = await hr.reinstateEmployee(req.tenant_id, req.params.id, req.body);
+  await audit(req, 'REINSTATE_EMPLOYEE', 'hr', `${req.user.name} reinstated employee "${emp.name}": ${emp.reinstatement_reason}`, {
+    employee_id: emp._id, reason: emp.reinstatement_reason,
+    previous_end_date: was.end_date || null, previous_termination_reason: was.termination_reason || '',
+  });
+  res.json({ success: true, message: `${emp.name} is active again.`, data: emp });
+};
+
 const updateEmployee = async (req, res) => {
   const data = await hr.updateEmployee(req.tenant_id, req.params.id, req.body);
   await audit(req, 'UPDATE_EMPLOYEE', 'hr', `${req.user.name} updated employee "${data.name}"`, { employee_id: data.id });
@@ -129,6 +138,7 @@ module.exports = {
   createEmployee,
   updateEmployee,
   terminateEmployee,
+  reinstateEmployee,
   approveLeave,
   runPayroll,
   runBulkPayroll,
