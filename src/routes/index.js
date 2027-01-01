@@ -143,6 +143,9 @@ router.patch('/platform/tenants/:id/activate', authenticate, platformAdminOnly, 
 
 // MY TENANT â€” business owner sees their own tenant
 router.get('/my-tenant', authenticate, requireTenant, tenant.getMyTenant);
+router.put('/my-tenant', authenticate, requireTenant, businessOwnerOnly, tenant.updateMyTenant);
+// The company logo, for invoices, quotes and statements. Owner only; no shop needed.
+router.post('/my-tenant/logo', authenticate, requireTenant, businessOwnerOnly, imageUpload.single('image'), upload.uploadLogo);
 
 // BRANCHES
 router.get('/branches', authenticate, requireTenant, branch.getBranches);
