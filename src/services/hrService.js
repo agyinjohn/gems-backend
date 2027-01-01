@@ -356,6 +356,27 @@ async function terminateEmployee(tenantId, id, { end_date, reason }) {
   return emp;
 }
 
+/**
+ * Reverse a termination: the person is active again and payroll includes them
+ * from the next run. Their login was unlinked when they left and stays so;
+ * access is given back from Team, deliberately, not by this.
+ */
+async function reinstateEmployee(tenantId, id, { reason } = {}) {
+  const why = String(reason || '').trim();
+  if (!why) throw httpError('Say why this employee is being reinstated.');
+  const emp = await Employee.findOne({ _id: id, tenant_id: tenantId });
+  if (!emp) throw httpError('Employee not found.', 404);
+  if (emp.status !== 'terminated') throw httpError('Only a terminated employee can be reinstated.');
+  const was = { end_date: emp.end_date, termination_reason: emp.termination_reason };
+  emp.status = 'active';
+  emp.end_date = undefined;
+  emp.termination_reason = undefined;
+  emp.reinstated_at = new Date();
+  emp.reinstatement_reason = why.slice(0, 500);
+  await emp.save();
+  return { emp, was };
+}
+
 // Records that tie a person to the company's history. While any exist the
 // employee is terminated, never deleted, so payslips, leave and audits stay whole.
 const EMPLOYEE_HISTORY = [
@@ -1534,6 +1555,7 @@ module.exports = {
   createEmployee,
   updateEmployee,
   terminateEmployee,
+  reinstateEmployee,
   approveLeaveRequest,
   runPayroll,
   runBulkPayroll,

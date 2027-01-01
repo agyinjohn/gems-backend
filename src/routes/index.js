@@ -1776,6 +1776,7 @@ router.get('/employees/:id', authenticate, requireTenant, requireModule('hr'), h
 router.post('/employees', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.createEmployee);
 router.put('/employees/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.updateEmployee);
 router.patch('/employees/:id/terminate', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.terminateEmployee);
+router.patch('/employees/:id/reinstate', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.reinstateEmployee);
 router.delete('/employees/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.deleteEmployee);
 router.post(
   '/employees/:id/documents',

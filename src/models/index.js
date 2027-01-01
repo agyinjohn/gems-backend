@@ -943,6 +943,9 @@ const employeeSchema = new Schema({
   start_date:    Date,
   end_date:      Date,
   termination_reason: String,
+  // Set when a termination is reversed; the audit log keeps the full story.
+  reinstated_at: Date,
+  reinstatement_reason: String,
   status:        { type: String, enum: ['active','on_leave','terminated'], default: 'active' },
   // Legacy annual/sick fields — superseded by leave_entitlements below, kept
   // for backward compatibility (used as a fallback when an employee has no
