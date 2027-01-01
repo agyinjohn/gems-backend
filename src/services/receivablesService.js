@@ -11,6 +11,7 @@
  * texts in one morning.
  */
 const crypto = require('crypto');
+const lastNumber = require('../utils/lastNumber');
 const { Invoice, Customer, Tenant, User, RecurringInvoice, ReceivableSettings } = require('../models');
 const accounting = require('./accountingService');
 const { notify, money } = require('./staffNotifyService');
@@ -29,7 +30,7 @@ const utcDay = (d) => { const x = new Date(d); return new Date(Date.UTC(x.getUTC
 /** Create an invoice with the next number, taking the one after if two are made at once. */
 async function createNumbered(fields) {
   for (let attempt = 0; attempt < 6; attempt++) {
-    const count = await Invoice.countDocuments({ tenant_id: fields.tenant_id });
+    const count = await lastNumber(Invoice, fields.tenant_id, 'invoice_number', 'INV-');
     try {
       return await Invoice.create({ ...fields, invoice_number: `INV-${String(count + 1 + attempt).padStart(5, '0')}` });
     } catch (err) {

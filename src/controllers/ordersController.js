@@ -187,6 +187,14 @@ const createOrder = async (req, res) => {
       source_id:   order._id,
       recorded_by: req.user._id,
     });
+    // The sale goes into the books now, the same as an order marked paid later.
+    const { costOfItems } = require('../services/costOfSales');
+    const { total: cogs } = await costOfItems(req.tenant_id, order.items);
+    const revenueAccountCode = hasPhysicalItems ? '4001' : hasServiceItems ? '4010' : '4001';
+    await accounting.postSaleEntry({
+      tenantId: req.tenant_id, amount: order.total, cogsAmount: cogs, taxAmount: order.tax_amount || 0,
+      reference: order.order_number, date: new Date(), sourceId: order._id, createdBy: req.user._id, revenueAccountCode,
+    }).catch((e) => console.error('[orders] sale not posted to the books:', e.message));
   }
 
   res.status(201).json({ success: true, message: 'Order created.', data: order });
@@ -827,11 +835,17 @@ const voidOrder = async (req, res) => {
         amount: -returned, method: order.payment_method || 'cash', status: 'success', payer_name: order.customer_name,
         description: `Order ${order.order_number} voided: ${reason}`, source_id: order._id, recorded_by: req.user._id,
       });
-      await accounting.postSaleReturnEntry({
-        tenantId: req.tenant_id, amount: returned, cogsAmount: cogs, taxAmount: 0, reference: ref, date: new Date(),
-        sourceId: order._id, createdBy: req.user._id,
-        revenueAccountCode: order.items.some(i => i.item_type !== 'service') ? '4001' : '4010',
-      }).catch(err => console.error('[orders] Void GL failed:', err.message));
+      // Reverse the sale in the books only if it was ever put there: staff orders
+      // created as paid before the sale was posted on creation have no entry.
+      const { JournalEntry } = require('../models');
+      const inBooks = await JournalEntry.exists({ tenant_id: req.tenant_id, source_id: order._id, status: { $ne: 'voided' } });
+      if (inBooks) {
+        await accounting.postSaleReturnEntry({
+          tenantId: req.tenant_id, amount: returned, cogsAmount: cogs, taxAmount: 0, reference: ref, date: new Date(),
+          sourceId: order._id, createdBy: req.user._id,
+          revenueAccountCode: order.items.some(i => i.item_type !== 'service') ? '4001' : '4010',
+        }).catch(err => console.error('[orders] Void GL failed:', err.message));
+      }
       if (order.shift_id) {
         const { recordShiftRefund } = require('../services/posService');
         await recordShiftRefund(order.shift_id, returned, order.payment_method).catch(() => {});

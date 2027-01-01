@@ -3,7 +3,9 @@ const router = express.Router();
 const { authenticate, requireTenant, authorize } = require('../middleware/auth');
 const limits = require('../middleware/rateLimits');
 const audit = require('../utils/audit');
-const { Tenant } = require('../models');
+const bcrypt = require('bcryptjs');
+const { Tenant, User } = require('../models');
+const dataClear = require('../services/dataClearService');
 const { writeCompanyExport } = require('../services/companyExportService');
 const team = require('../controllers/teamController');
 
@@ -15,6 +17,48 @@ const team = require('../controllers/teamController');
 
 // ── Company data export ──────────────────────────────────────────────────────
 // The owner's own copy of everything the business holds.
+// ── Clearing data (owner only) ───────────────────────────────────────────────
+const ownerOnly = [authenticate, requireTenant, authorize('business_owner')];
+const CONFIRM_WORD = 'CLEAR';
+
+router.get('/company-data/clear/options', ...ownerOnly, (req, res) => {
+  res.json({ success: true, data: { categories: dataClear.listCategories(), confirm_word: CONFIRM_WORD } });
+});
+
+router.post('/company-data/clear/preview', ...ownerOnly, async (req, res) => {
+  let choice;
+  try { choice = dataClear.readChoice(req.body); } catch (e) { return res.status(400).json({ success: false, message: e.message }); }
+  const data = await dataClear.preview(req.tenant_id, choice.keys, choice.range);
+  res.json({ success: true, data });
+});
+
+router.post('/company-data/clear', ...ownerOnly, limits.dataClear, async (req, res) => {
+  let choice;
+  try { choice = dataClear.readChoice(req.body); } catch (e) { return res.status(400).json({ success: false, message: e.message }); }
+  if (req.body.confirm !== CONFIRM_WORD) {
+    return res.status(400).json({ success: false, message: `Type ${CONFIRM_WORD} to confirm.` });
+  }
+  const me = await User.findById(req.user._id).select('+password_hash');
+  const password = req.body.password;
+  if (!me || typeof password !== 'string' || !(await bcrypt.compare(password, me.password_hash || ''))) {
+    audit(req, 'CLEAR_COMPANY_DATA', 'settings', 'Clearing data refused: wrong password', { categories: choice.keys }, 'failed');
+    return res.status(401).json({ success: false, message: 'That password is not right.' });
+  }
+  const closed = await dataClear.closedPeriodsHit(req.tenant_id, choice.keys, choice.range);
+  if (closed.length) {
+    return res.status(409).json({
+      success: false,
+      message: `This reaches into a closed accounting period (${closed.map((p) => p.name).join(', ')}). Reopen it under Accounting first, or pick dates outside it.`,
+    });
+  }
+  const result = await dataClear.clear(req.tenant_id, choice.keys, choice.range);
+  const when = choice.range ? `${req.body.from} to ${req.body.to}` : 'all time';
+  const labels = choice.keys.map((k) => dataClear.byKey.get(k).label).join(', ');
+  audit(req, 'CLEAR_COMPANY_DATA', 'settings', `Cleared ${result.total} records (${labels}) for ${when}`,
+    { categories: choice.keys, period: when, counts: result.counts, journal_entries: result.journal_entries });
+  res.json({ success: true, data: result });
+});
+
 router.get('/company-data/export', authenticate, requireTenant, authorize('business_owner'), limits.companyExport, async (req, res) => {
   const tenant = await Tenant.findById(req.tenant_id).select('business_name slug').lean();
   if (!tenant) return res.status(404).json({ success: false, message: 'Business not found.' });

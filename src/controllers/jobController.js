@@ -1,4 +1,5 @@
 const { Job, Customer, Employee, Invoice } = require('../models');
+const lastNumber = require('../utils/lastNumber');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
 const { TYPE_KEYS, profileFor } = require('../config/serviceTypes');
 const audit = require('../utils/audit');
@@ -216,7 +217,7 @@ const invoice = async (req, res) => {
   const branch_id = await resolveWriteBranchId(req);
 
   // Auto-number invoice
-  const count = await Invoice.countDocuments({ tenant_id: req.tenant_id });
+  const count = await lastNumber(Invoice, req.tenant_id, 'invoice_number', 'INV-');
   const invoice_number = `INV-${String(count + 1).padStart(5, '0')}`;
 
   const due_date = req.body.due_date

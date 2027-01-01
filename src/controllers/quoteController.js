@@ -8,6 +8,7 @@
  * invoice is sent, exactly as if it had been typed in by hand.
  */
 const crypto = require('crypto');
+const lastNumber = require('../utils/lastNumber');
 const { Quote, Invoice, Customer, Tenant, User } = require('../models');
 const { notifyLater, money } = require('../services/staffNotifyService');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -263,7 +264,7 @@ const convertQuote = async (req, res) => {
     // Numbered as the invoices screen numbers them.
     let invoice = null;
     for (let attempt = 0; attempt < 5 && !invoice; attempt++) {
-      const count = await Invoice.countDocuments({ tenant_id: req.tenant_id });
+      const count = await lastNumber(Invoice, req.tenant_id, 'invoice_number', 'INV-');
       try {
         invoice = await Invoice.create({
           tenant_id: req.tenant_id,
