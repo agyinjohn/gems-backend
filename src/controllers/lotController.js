@@ -64,6 +64,57 @@ exports.traceBatch = async (req, res) => {
   });
 };
 
+/** Correct a batch's label: its number, expiry date or supplier. Quantities move only through stock. */
+exports.updateBatch = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return bad(res, 'Batch not found.', 404);
+  const batch = await StockBatch.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!batch) return bad(res, 'Batch not found.', 404);
+  if (req.user.branch_id && !['business_owner', 'accountant'].includes(req.user.role) && String(batch.branch_id || '') !== String(req.user.branch_id)) {
+    return bad(res, 'Batch not found.', 404);
+  }
+  const b = req.body || {};
+  const before = { batch_number: batch.batch_number, expiry_date: batch.expiry_date };
+  if (b.batch_number !== undefined) batch.batch_number = str(b.batch_number, 60);
+  if (b.supplier_name !== undefined) batch.supplier_name = str(b.supplier_name, 120);
+  if (b.expiry_date !== undefined) {
+    const d = b.expiry_date ? new Date(b.expiry_date) : null;
+    if (d && Number.isNaN(+d)) return bad(res, 'The expiry date is not valid.');
+    batch.expiry_date = d;
+    batch.warned_at = null; // a new date earns a fresh warning
+  }
+  await batch.save();
+  await audit(req, 'UPDATE_BATCH', 'inventory', `${req.user.name} corrected batch ${batch.batch_number || String(batch._id).slice(-6)}`, { before, after: { batch_number: batch.batch_number, expiry_date: batch.expiry_date } });
+  res.json({ success: true, message: 'Batch updated.', data: batch });
+};
+
+/** Correct a serial number typed wrongly, or its warranty date. The unit's history stays with it. */
+exports.updateSerial = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return bad(res, 'Unit not found.', 404);
+  const unit = await StockSerial.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!unit) return bad(res, 'Unit not found.', 404);
+  const b = req.body || {};
+  const notes = [];
+  if (b.serial !== undefined) {
+    const serial = str(b.serial, 80);
+    if (!serial) return bad(res, 'Enter the serial number.');
+    if (serial !== unit.serial) {
+      if (await StockSerial.exists({ tenant_id: req.tenant_id, product_id: unit.product_id, serial, _id: { $ne: unit._id } })) return bad(res, 'Another unit of this product already has that serial number.', 409);
+      notes.push(`Serial corrected from ${unit.serial} to ${serial}`);
+      unit.serial = serial;
+    }
+  }
+  if (b.warranty_until !== undefined) {
+    const d = b.warranty_until ? new Date(b.warranty_until) : null;
+    if (d && Number.isNaN(+d)) return bad(res, 'The warranty date is not valid.');
+    notes.push(`Warranty set to ${d ? d.toISOString().slice(0, 10) : 'none'}`);
+    unit.warranty_until = d;
+  }
+  if (notes.length) unit.history.push({ at: new Date(), event: 'note', note: notes.join('. '), by_name: req.user.name });
+  await unit.save();
+  const full = await StockSerial.findById(unit._id).populate('product_id', 'name sku').populate('branch_id', 'name').lean();
+  res.json({ success: true, message: 'Unit updated.', data: lots.serialView(full) });
+};
+
 /** Expired or damaged stock out of one batch, at its cost, as a loss. */
 exports.writeOff = async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return bad(res, 'Batch not found.', 404);

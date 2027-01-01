@@ -591,6 +591,9 @@ const customerSchema = new Schema({
   address:    String,
   segment:    { type: String, default: 'general' },
   notes:      String,
+  // A customer with orders, invoices or other history is archived rather than deleted.
+  is_active:  { type: Boolean, default: true },
+  archived_at: Date,
   created_by: { type: Schema.Types.ObjectId, ref: 'User' },
 }, { timestamps: true });
 customerSchema.index({ tenant_id: 1, createdAt: -1 });
@@ -614,7 +617,7 @@ const contactHistorySchema = new Schema({
   tenant_id:    { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
   branch_id:    { type: Schema.Types.ObjectId, ref: 'Branch' },
   customer_id:  { type: Schema.Types.ObjectId, ref: 'Customer' },
-  type:         { type: String, enum: ['call','email','meeting','whatsapp','other'], default: 'call' },
+  type:         { type: String, enum: ['call','sms','email','meeting','whatsapp','other'], default: 'call' },
   notes:        String,
   contact_date: { type: Date, default: Date.now },
   created_by:   { type: Schema.Types.ObjectId, ref: 'User' },
@@ -659,6 +662,8 @@ const orderSchema = new Schema({
   customer_email:   String,
   customer_phone:   String,
   delivery_address: String,
+  // What the customer wrote when asking, or a note kept by staff.
+  notes:            { type: String, default: '' },
   subtotal:         { type: Number, default: 0 },
   tax_amount:       { type: Number, default: 0 },
   total:            { type: Number, default: 0 },
@@ -730,6 +735,10 @@ const orderSchema = new Schema({
   split_settled:    { type: Boolean, default: false },
   subaccount_code:  String,
   refund_amount:    { type: Number, default: 0 },
+  // Set when the order is voided: why, when and by whom.
+  void_reason:      { type: String, default: '' },
+  voided_at:        Date,
+  voided_by:        { type: Schema.Types.ObjectId, ref: 'User' },
   discount_amount:  { type: Number, default: 0 },
   coupon_code:      String,
   shift_id:         { type: Schema.Types.ObjectId, ref: 'PosShift' },
@@ -831,7 +840,7 @@ const journalEntrySchema = new Schema({
   description:  { type: String, required: true },
   total_debit:  { type: Number, default: 0 },
   total_credit: { type: Number, default: 0 },
-  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill','receipt'], default: 'manual' },
+  source:       { type: String, enum: ['manual','sale','purchase','payroll','expense','vendor_bill','receipt','capital','investment'], default: 'manual' },
   source_id:    Schema.Types.ObjectId,
   entry_date:   { type: Date, default: Date.now },
   lines:        [journalLineSchema],
@@ -1048,8 +1057,10 @@ const leaveRequestSchema = new Schema({
   start_date:  { type: Date, required: true },
   end_date:    { type: Date, required: true },
   reason:      String,
-  status:      { type: String, enum: ['pending','approved','rejected'], default: 'pending' },
+  status:      { type: String, enum: ['pending','approved','rejected','cancelled'], default: 'pending' },
   reviewed_by: { type: Schema.Types.ObjectId, ref: 'User' },
+  cancelled_by: { type: Schema.Types.ObjectId, ref: 'User' },
+  cancel_reason: String,
 }, { timestamps: true });
 leaveRequestSchema.index({ tenant_id: 1, status: 1, start_date: 1 });
 

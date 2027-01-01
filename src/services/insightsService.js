@@ -274,7 +274,10 @@ async function gather(tenantId, { branchId = null, days = 30, now = new Date() }
     if (hasLedger && cashAcc) {
       const out = await JournalEntry.aggregate([
         // Only entries that touch the account, found by index, rather than the whole ledger.
-        { $match: { tenant_id: tid, status: 'posted', entry_date: { $gte: new Date(to.getTime() - 90 * MS_DAY), $lt: to }, 'lines.account_id': cashAcc._id } },
+        // Capital put in or taken out, and money placed in or back from
+        // investments, are not the business earning or spending: leaving them
+        // out keeps a large injection from hiding how fast trading uses cash.
+        { $match: { tenant_id: tid, status: 'posted', source: { $nin: ['capital', 'investment'] }, entry_date: { $gte: new Date(to.getTime() - 90 * MS_DAY), $lt: to }, 'lines.account_id': cashAcc._id } },
         { $unwind: '$lines' },
         { $match: { 'lines.account_id': cashAcc._id } },
         { $group: { _id: null, in: { $sum: '$lines.debit' }, out: { $sum: '$lines.credit' } } },
@@ -290,6 +293,9 @@ async function gather(tenantId, { branchId = null, days = 30, now = new Date() }
       };
     }
   }
+
+  // Capital and investments, kept apart from income. Whole business only, as the ledger.
+  const capital = bid ? null : await require('../controllers/capitalController').capitalForPeriod(tid, from, to);
 
   // Sales in the payroll month, to weigh payroll against.
   // A month still under way has only part of its sales in, so it is weighed
@@ -324,7 +330,7 @@ async function gather(tenantId, { branchId = null, days = 30, now = new Date() }
     leave: { pending: leavePending, now: leaveNow, soon: leaveSoon },
     projects,
     payables, supplierOrders, losses, requests, quotesWaiting, openJobs, contracts, leads, online, reviews, attendance,
-    ledger,
+    ledger, capital,
     branchNames: Object.fromEntries(branches.map((b) => [String(b._id), b.name])),
   };
 }
@@ -691,6 +697,22 @@ function analyse(data) {
     add({ id: 'bills_overdue', area: 'money', severity: 'warning', title: `${money(sum(billsLate, (b) => b.amount))} of supplier bills overdue`, detail: `${list(billsLate.map((b) => `${b.name} ${money(b.amount)}, ${b.days_late} days late`))}. Late payment can cost you credit terms and supply.`, action: { label: 'Bills to pay', href: '/accounting/payables' } });
   }
 
+  // Capital and investments: the owners' money and money put to work, never income.
+  const C = data.capital || null;
+  if (C) {
+    const cp = C.period;
+    if (cp.put_in > 0) {
+      add({ id: 'capital_in', area: 'money', severity: 'info', title: `${money(cp.put_in)} of new capital came in`, detail: `Owners or investors put this into the business in ${period}. It is in the bank and on the balance sheet, but it is not takings, so it is left out of income and profit here.${cp.taken_out > 0 ? ` ${money(cp.taken_out)} was taken out.` : ''}`, action: { label: 'Capital & investment', href: '/accounting/capital' } });
+    }
+    if (cp.taken_out > 0 && cp.taken_out > Math.max(0, net)) {
+      add({ id: 'drawings_over_profit', area: 'money', severity: 'warning', title: `${money(cp.taken_out)} taken out, more than the business made`, detail: `Owners drew ${money(cp.taken_out)} in ${period} while the business ${net >= 0 ? `made ${money(net)}` : `lost ${money(-net)}`}. Drawing more than it earns runs down its cash and capital.`, action: { label: 'Capital & investment', href: '/accounting/capital' } });
+    }
+    for (const m of (C.investments.maturing_soon || []).slice(0, 3)) {
+      const when = m.days < 0 ? `matured ${plural(-m.days, 'day')} ago` : m.days === 0 ? 'matures today' : `matures in ${plural(m.days, 'day')}`;
+      add({ id: `investment_maturing_${m.id}`, area: 'money', severity: m.days < 0 ? 'warning' : 'info', title: `${m.name} ${when}`, detail: `${money(m.outstanding)} is still invested. Decide whether to roll it over or cash it out, and record what comes back.`, action: { label: 'Investments', href: '/accounting/capital' } });
+    }
+  }
+
   // Cash and taxes, from the ledger.
   const L = data.ledger || null;
   let runway = null;
@@ -871,6 +893,11 @@ function analyse(data) {
         lapsed_customers: lapsed.slice(0, 10),
         repeat_rate: repeatRate, customers: known,
       },
+      capital: C ? {
+        period: C.period,
+        capital: { put_in: C.capital.put_in, taken_out: C.capital.taken_out, net: C.capital.net, by_contributor: C.capital.by_contributor.slice(0, 10) },
+        investments: C.investments,
+      } : null,
       customers: {
         lapsed: lapsed.slice(0, 10), repeat_rate: repeatRate, known,
         leads: { open: openLeads.length, pipeline: round(sum(openLeads, (l) => l.value)), won: won.length, lost: closed.length - won.length, win_rate: winRate, stale: staleLeads.slice(0, 25) },

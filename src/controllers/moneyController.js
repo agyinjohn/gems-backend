@@ -18,7 +18,7 @@ const { notifyLater, money } = require('../services/staffNotifyService');
 
 const RECORDERS = ['business_owner', 'accountant', 'branch_manager'];
 const APPROVERS = ['business_owner', 'accountant'];
-const RECORD_PERMISSION = 'accounting.manage';
+const { holdsRight } = require('../config/rights');
 
 const METHODS = [
   { value: 'cash', label: 'Cash' },
@@ -41,7 +41,7 @@ const RECEIPT_TYPES = /^(image\/(png|jpe?g|webp|gif|heic)|application\/pdf)$/;
 
 const isApprover = (u) => APPROVERS.includes(u.role) || u.role === 'platform_admin';
 const canRecord = (u) => isApprover(u) || RECORDERS.includes(u.role)
-  || (u.role === 'custom' && u.custom_role_id?.is_active && (u.custom_role_id.permissions || []).includes(RECORD_PERMISSION));
+  || (u.role === 'custom' && u.custom_role_id?.is_active && holdsRight(u.custom_role_id.permissions || [], 'accounting', 'create'));
 
 const bad = (res, message, status = 400) => res.status(status).json({ success: false, message });
 
@@ -181,6 +181,65 @@ exports.voidReceived = async (req, res) => {
   log.void_reason = reason;
   await log.save();
   res.json({ success: true, data: log });
+};
+
+/**
+ * Correct a recorded payment. Who paid and the note change in place. When the
+ * amount, what it was for or the date changes, the old ledger entry is voided
+ * and a new one posted, so the books always match what the list shows.
+ */
+exports.updateReceived = async (req, res) => {
+  if (!isApprover(req.user)) return bad(res, 'Only the owner or accountant can change a recorded payment.', 403);
+  const log = await PaymentLog.findOne({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+  if (!log || log.source !== 'received') return bad(res, 'Payment not found.', 404);
+  if (log.status === 'voided') return bad(res, 'A cancelled payment cannot be changed.');
+  const b = req.body || {};
+
+  const amount = b.amount !== undefined ? parseAmount(b.amount) : log.amount;
+  if (amount === null) return bad(res, 'Enter an amount greater than zero.');
+  const payer = b.payer_name !== undefined ? str(b.payer_name, 120) : log.payer_name;
+  if (!payer) return bad(res, 'Who paid? Enter their name.');
+  const method = b.method !== undefined ? (METHODS.some((m) => m.value === b.method) ? b.method : null) : log.method;
+  if (!method) return bad(res, 'Choose how they paid.');
+  const kind = KINDS.find((k) => k.value === (b.kind !== undefined ? b.kind : (log.kind || 'other')));
+  if (!kind) return bad(res, 'Choose what the money is for.');
+  const when = b.received_at !== undefined ? parseWhen(b.received_at) : (log.received_at || log.createdAt);
+  if (when === undefined) return bad(res, 'The date is not valid or is in the future.');
+
+  const rebook = amount !== log.amount || kind.value !== (log.kind || 'other')
+    || new Date(when).getTime() !== new Date(log.received_at || log.createdAt).getTime();
+
+  if (rebook && await hasLedger(req.tenant_id)) {
+    try {
+      await accounting.voidJournalEntriesBySource(req.tenant_id, 'receipt', log._id, req.user._id, 'Payment corrected');
+      const entry = await accounting.postJournalEntry({
+        tenantId: req.tenant_id,
+        description: `Money received — ${payer} (${log.reference})`,
+        date: when,
+        lines: [
+          { accountCode: '1001', debit: amount, credit: 0, description: `Received from ${payer}` },
+          { accountCode: kind.account_code, debit: 0, credit: amount, description: kind.label },
+        ],
+        source: 'receipt',
+        sourceId: log._id,
+        createdBy: req.user._id,
+        reference: `RCV-${String(log._id).slice(-8).toUpperCase()}-${Date.now().toString(36).toUpperCase()}`,
+      });
+      log.journal_entry_id = entry._id;
+    } catch (err) {
+      return bad(res, err.message || 'Could not update this payment in the books.');
+    }
+  }
+
+  log.amount = amount;
+  log.payer_name = payer;
+  if (b.payer_phone !== undefined) log.payer_phone = str(b.payer_phone, 30) || undefined;
+  log.method = method;
+  log.kind = kind.value;
+  log.received_at = when;
+  if (b.description !== undefined) log.description = str(b.description, 500) || `${kind.label} — paid by ${payer}`;
+  await log.save();
+  res.json({ success: true, message: 'Payment updated.', data: log });
 };
 
 // ── expenses ────────────────────────────────────────────────────────────────

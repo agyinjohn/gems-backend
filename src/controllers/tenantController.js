@@ -419,10 +419,49 @@ const getMyTenant = async (req, res) => {
   res.json({ success: true, data: { ...tenant.toJSON(), branches, user_count: userCount } });
 };
 
+/**
+ * The owner edits their own company's details. Only these fields: the plan,
+ * modules and status stay with the platform admin.
+ */
+const updateMyTenant = async (req, res) => {
+  const tenant = await Tenant.findById(req.tenant_id);
+  if (!tenant) return res.status(404).json({ success: false, message: 'Tenant not found.' });
+  const b = req.body || {};
+  const text = (v, max) => String(v ?? '').trim().slice(0, max);
+
+  if (b.business_name !== undefined) {
+    const name = text(b.business_name, 120);
+    if (name.length < 2) return res.status(400).json({ success: false, message: 'Business name is required.' });
+    tenant.business_name = name;
+  }
+  if (b.email !== undefined) {
+    const email = text(b.email, 160).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: 'Enter a valid email address.' });
+    if (email !== tenant.email) {
+      const taken = await Tenant.exists({ email, _id: { $ne: tenant._id } });
+      if (taken) return res.status(409).json({ success: false, message: 'Another business already uses this email.' });
+      tenant.email = email;
+    }
+  }
+  if (b.phone !== undefined) {
+    const phone = text(b.phone, 30);
+    if (phone && !/^\+?[0-9 ()-]{7,30}$/.test(phone)) return res.status(400).json({ success: false, message: 'Enter a valid phone number.' });
+    tenant.phone = phone;
+  }
+  if (b.address !== undefined) tenant.address = text(b.address, 300);
+  if (b.logo !== undefined) {
+    const url = text(b.logo, 500);
+    if (url && !/^https:\/\//i.test(url)) return res.status(400).json({ success: false, message: 'The logo must be an https link.' });
+    tenant.logo = url;
+  }
+  await tenant.save();
+  res.json({ success: true, message: 'Company details saved.', data: tenant.toJSON() });
+};
+
 module.exports = {
   sendOtp, verifyOtp,
   sendEmailOtp, verifyEmailOtp,
   registerTenant,
   getAllTenants, getTenant, updateTenant, suspendTenant, activateTenant,
-  getMyTenant,
+  getMyTenant, updateMyTenant,
 };

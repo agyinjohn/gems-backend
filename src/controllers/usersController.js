@@ -158,6 +158,12 @@ const updateUser = async (req, res) => {
   if (is_active === false && isSelf) return res.status(400).json({ success: false, message: 'You cannot deactivate your own account.' });
   if (branch_id !== undefined) update.branch_id = branch_id || null;
   if (is_active !== undefined) update.is_active = is_active;
+  // Bringing a deactivated user back takes a seat, like adding one.
+  if (is_active === true && !target.is_active) {
+    const tenant = await Tenant.findById(req.tenant_id).select('max_users');
+    const count = await User.countDocuments({ tenant_id: req.tenant_id, is_active: true });
+    if (tenant && count >= tenant.max_users) return res.status(403).json({ success: false, message: `Your plan allows a maximum of ${tenant.max_users} users. Please upgrade or deactivate someone first.` });
+  }
   const user = await User.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, update, { new: true, select: '-password_hash' })
     .populate('custom_role_id', 'name permissions is_active');
   if (!user) return res.status(404).json({ success: false, message: 'User not found.' });

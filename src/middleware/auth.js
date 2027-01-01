@@ -3,7 +3,8 @@ const { User } = require('../models');
 const { resolveTenantForUser } = require('../services/tenantService');
 const { applyBranchScope } = require('./branchScope');
 const auditMiddleware = require('./auditMiddleware');
-const { customRoleAllows } = require('../config/customRolePolicy');
+const { customRoleAllows, governedByRights } = require('../config/customRolePolicy');
+const { STAFF_ROLES } = require('../config/rights');
 
 const authenticate = async (req, res, next) => {
   try {
@@ -54,9 +55,17 @@ const authorize = (...roles) => (req, res, next) => {
   if (req.user.role === 'business_owner' || req.user.role === 'platform_admin') return next();
   // standard role match
   if (roles.includes(req.user.role)) return next();
-  // custom role — check if the role has any of the required permission keys
+  // custom role — where an area's rights govern the path, authenticate() has
+  // already held the request against the role's pages and its create/edit/
+  // delete right. So a route open to any built-in staff role is open to it too.
+  // Elsewhere, and on a route kept for the owner, it needs a key the route
+  // names: a page, or a right such as inventory.delete.
   if (req.user.role === 'custom' && req.user.custom_role_id?.is_active) {
     const perms = req.user.custom_role_id.permissions || [];
+    const apiPath = (req.originalUrl || '').replace(/^\/api/, '');
+    if (roles.some(r => STAFF_ROLES.includes(r)) && governedByRights(apiPath)) return next();
+    // Named keys must be held as written: a role saved before rights existed
+    // does not gain a delete that used to be the owner's alone.
     if (roles.some(r => perms.includes(r))) return next();
   }
   return res.status(403).json({ success: false, message: 'Access denied.' });

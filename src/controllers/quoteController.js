@@ -92,6 +92,8 @@ async function load(req, res) {
 
 const writer = (req, res) => {
   if (WRITERS.includes(req.user.role)) return true;
+  // A custom role reaching here has already been held to its accounting rights.
+  if (req.user.role === 'custom') return true;
   fail(res, 403, 'Your role cannot write quotes.');
   return false;
 };
@@ -301,11 +303,15 @@ const duplicateQuote = async (req, res) => {
   return createQuote(req, res);
 };
 
-/** DELETE /quotes/:id — drafts only; anything a customer has seen is declined instead. */
+/**
+ * DELETE /quotes/:id — any quote that has not become an invoice. Once it has,
+ * the invoice points back at it, so it stays as that invoice's record. A sent
+ * quote's link stops working for the customer.
+ */
 const deleteQuote = async (req, res) => {
   if (!writer(req, res)) return;
   const q = await load(req, res); if (!q) return;
-  if (q.status !== 'draft') return fail(res, 400, 'Only a draft can be deleted. Mark a sent quote as declined instead.');
+  if (q.status === 'converted' || q.invoice_id) return fail(res, 400, 'This quote became an invoice, so it is kept with that invoice. Void the invoice instead if the sale is off.');
   await q.deleteOne();
   res.json({ success: true });
 };

@@ -14,6 +14,7 @@ const STANDARD_COA = [
   { code: '1200', name: 'Non-Current Assets', type: 'asset', level: 2, is_group: true, parent_code: '1000' },
   { code: '1210', name: 'Property & Equipment', type: 'asset', level: 3, is_group: false, parent_code: '1200' },
   { code: '1220', name: 'Accumulated Depreciation', type: 'asset', level: 3, is_group: false, parent_code: '1200' },
+  { code: '1310', name: 'Investments', type: 'asset', level: 3, is_group: false, parent_code: '1200' },
   { code: '2000', name: 'Liabilities', type: 'liability', level: 1, is_group: true, parent_code: null },
   { code: '2100', name: 'Current Liabilities', type: 'liability', level: 2, is_group: true, parent_code: '2000' },
   { code: '2001', name: 'Accounts Payable', type: 'liability', level: 3, is_group: false, parent_code: '2100' },
@@ -26,11 +27,15 @@ const STANDARD_COA = [
   { code: '2210', name: 'Long-Term Loans', type: 'liability', level: 3, is_group: false, parent_code: '2200' },
   { code: '3000', name: 'Equity', type: 'equity', level: 1, is_group: true, parent_code: null },
   { code: '3001', name: "Owner's Equity", type: 'equity', level: 3, is_group: false, parent_code: '3000' },
+  { code: '3010', name: 'Capital Contributed', type: 'equity', level: 3, is_group: false, parent_code: '3000' },
+  { code: '3020', name: 'Investor Capital', type: 'equity', level: 3, is_group: false, parent_code: '3000' },
+  { code: '3100', name: "Owner's Drawings", type: 'equity', level: 3, is_group: false, parent_code: '3000' },
   { code: '3900', name: 'Retained Earnings', type: 'equity', level: 3, is_group: false, parent_code: '3000' },
   { code: '4000', name: 'Revenue', type: 'revenue', level: 1, is_group: true, parent_code: null },
   { code: '4001', name: 'Sales Revenue', type: 'revenue', level: 3, is_group: false, parent_code: '4000' },
   { code: '4010', name: 'Service Revenue', type: 'revenue', level: 3, is_group: false, parent_code: '4000' },
   { code: '4900', name: 'Other Income', type: 'revenue', level: 3, is_group: false, parent_code: '4000' },
+  { code: '4910', name: 'Investment Income', type: 'revenue', level: 3, is_group: false, parent_code: '4000' },
   { code: '5000', name: 'Expenses', type: 'expense', level: 1, is_group: true, parent_code: null },
   { code: '5001', name: 'Cost of Goods Sold', type: 'expense', level: 3, is_group: false, parent_code: '5000' },
   { code: '5100', name: 'Salaries & Wages', type: 'expense', level: 3, is_group: false, parent_code: '5000' },
@@ -40,6 +45,7 @@ const STANDARD_COA = [
   { code: '5500', name: 'Depreciation', type: 'expense', level: 3, is_group: false, parent_code: '5000' },
   { code: '5600', name: 'Bank Charges', type: 'expense', level: 3, is_group: false, parent_code: '5000' },
   { code: '5900', name: 'Other Expenses', type: 'expense', level: 3, is_group: false, parent_code: '5000' },
+  { code: '5910', name: 'Investment Losses', type: 'expense', level: 3, is_group: false, parent_code: '5000' },
 ];
 
 function round2(n) {
@@ -256,6 +262,20 @@ async function seedChartOfAccounts(tenantId) {
     if (parent) {
       await Account.updateOne({ tenant_id: tenantId, code: acc.code }, { parent_id: parent._id });
     }
+  }
+}
+
+/**
+ * Add any of these standard accounts the business lacks. Unlike
+ * seedChartOfAccounts it never renames or reactivates an account the
+ * business already has, so it is safe to call before posting.
+ */
+async function ensureStandardAccounts(tenantId, codes) {
+  const wanted = STANDARD_COA.filter((a) => codes.includes(a.code));
+  const have = new Set((await Account.find({ tenant_id: tenantId, code: { $in: wanted.map((a) => a.code) } }).select('code').lean()).map((a) => a.code));
+  for (const acc of wanted.filter((a) => !have.has(a.code))) {
+    const parent = acc.parent_code ? await Account.findOne({ tenant_id: tenantId, code: acc.parent_code }).select('_id') : null;
+    await Account.create({ tenant_id: tenantId, code: acc.code, name: acc.name, type: acc.type, level: acc.level, is_group: acc.is_group, is_active: true, parent_id: parent?._id || null });
   }
 }
 
@@ -578,85 +598,74 @@ async function buildGlCashFlow(tenantId, from, to) {
     };
   }
 
+  const cashId = String(cashAcc._id);
   const matchRange = { tenant_id: tenantId, status: { $ne: 'voided' }, 'lines.account_id': cashAcc._id };
-  const periodEntryMatch = { tenant_id: tenantId, status: { $ne: 'voided' } };
   if (from || to) {
     matchRange.entry_date = {};
-    periodEntryMatch.entry_date = {};
-    if (from) {
-      matchRange.entry_date.$gte = new Date(from);
-      periodEntryMatch.entry_date.$gte = new Date(from);
-    }
+    if (from) matchRange.entry_date.$gte = new Date(from);
     if (to) {
       const end = new Date(to);
       end.setHours(23, 59, 59, 999);
       matchRange.entry_date.$lte = end;
-      periodEntryMatch.entry_date.$lte = end;
     }
   }
-
   const openingMatch = { tenant_id: tenantId, status: { $ne: 'voided' }, 'lines.account_id': cashAcc._id };
-  if (from) {
-    openingMatch.entry_date = { $lt: new Date(from) };
-  }
+  if (from) openingMatch.entry_date = { $lt: new Date(from) };
 
-  const [openingAgg, periodRows, ppeActivity, equityActivity] = await Promise.all([
+  const [openingAgg, entries, accounts] = await Promise.all([
     from
       ? JournalEntry.aggregate([
         // Only entries that touch the account, found by index, rather than the whole ledger.
-        { $match: { ...openingMatch, 'lines.account_id': cashAcc._id } },
+        { $match: openingMatch },
         { $unwind: '$lines' },
         { $match: { 'lines.account_id': cashAcc._id } },
         { $group: { _id: null, balance: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
       ])
       : Promise.resolve([{ balance: 0 }]),
-    JournalEntry.aggregate([
-      // Only entries that touch the account, found by index, rather than the whole ledger.
-      { $match: { ...matchRange, 'lines.account_id': cashAcc._id } },
-      { $unwind: '$lines' },
-      { $match: { 'lines.account_id': cashAcc._id } },
-      { $group: { _id: '$source', net: { $sum: { $subtract: ['$lines.debit', '$lines.credit'] } } } },
-    ]),
-    JournalEntry.aggregate([
-      { $match: periodEntryMatch },
-      { $unwind: '$lines' },
-      { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
-      { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
-      { $unwind: '$acc' },
-      { $match: { 'acc.code': '1210' } },
-      { $group: { _id: null, net: { $sum: { $subtract: ['$debit', '$credit'] } } } },
-    ]),
-    JournalEntry.aggregate([
-      { $match: periodEntryMatch },
-      { $unwind: '$lines' },
-      { $group: { _id: '$lines.account_id', debit: { $sum: '$lines.debit' }, credit: { $sum: '$lines.credit' } } },
-      { $lookup: { from: 'accounts', localField: '_id', foreignField: '_id', as: 'acc' } },
-      { $unwind: '$acc' },
-      { $match: { 'acc.code': { $in: ['3001', '2210'] } } },
-      { $group: { _id: '$acc.code', name: { $first: '$acc.name' }, net: { $sum: { $subtract: ['$credit', '$debit'] } } } },
-    ]),
+    JournalEntry.find(matchRange).select('source lines.account_id lines.debit lines.credit').lean(),
+    Account.find({ tenant_id: tenantId }).select('code name').lean(),
   ]);
+  const byId = new Map(accounts.map((a) => [String(a._id), a]));
+  const nameOfCode = new Map(accounts.map((a) => [a.code, a.name]));
 
-  const sourceLabels = {
-    sale: 'Sales & collections',
-    purchase: 'Supplier payments',
-    payroll: 'Payroll',
-    expense: 'Operating expenses',
-    manual: 'Other manual entries',
-    opening: 'Opening balances',
-    depreciation: 'Depreciation',
-    adjustment: 'Adjustments',
-  };
-  const operatingSources = ['sale', 'purchase', 'payroll', 'expense', 'manual', 'opening', 'depreciation', 'adjustment'];
-  const operatingItems = periodRows
-    .filter((r) => r._id && operatingSources.includes(r._id))
-    .map((r) => ({ label: sourceLabels[r._id] || String(r._id), source: r._id, amount: round2(r.net) }))
-    .filter((r) => Math.abs(r.amount) > 0.001);
+  // Each movement of cash is counted once, by what is on the other side of
+  // its entry: capital, drawings, loans and equity are financing; property,
+  // equipment and investments are investing; everything else is operating.
+  const FINANCING = new Set(['3001', '3010', '3020', '3100', '2210']);
+  const INVESTING = { '1210': 'Property & equipment', '1310': 'Investments' };
+  const operating = new Map(); const investing = new Map(); const financing = new Map();
+  const add = (map, key, label, amount) => { const cur = map.get(key) || { label, amount: 0 }; cur.amount += amount; map.set(key, cur); };
 
-  const operatingNet = round2(operatingItems.reduce((s, i) => s + i.amount, 0));
-  const investingNet = round2(-(ppeActivity[0]?.net || 0));
-  const financingItems = equityActivity.map((r) => ({ label: r.name, code: r._id, amount: round2(r.net) }));
-  const financingNet = round2(financingItems.reduce((s, i) => s + i.amount, 0));
+  for (const e of entries) {
+    let cash = 0;
+    const others = [];
+    for (const l of e.lines) {
+      if (String(l.account_id) === cashId) cash += (l.debit || 0) - (l.credit || 0);
+      else others.push(byId.get(String(l.account_id))?.code);
+    }
+    if (Math.abs(cash) < 0.001) continue;
+    const fin = others.find((c) => FINANCING.has(c));
+    const inv = e.source === 'investment' ? '1310' : others.find((c) => INVESTING[c]);
+    if (e.source === 'capital' || fin) {
+      const code = fin || '3010';
+      add(financing, code, nameOfCode.get(code) || 'Capital', cash);
+    } else if (inv) {
+      add(investing, inv, INVESTING[inv], cash);
+    } else {
+      add(operating, e.source || 'manual', CASH_SOURCE_LABELS[e.source] || 'Other manual entries', cash);
+    }
+  }
+
+  const items = (map, keyName) => [...map.entries()]
+    .map(([k, v]) => ({ label: v.label, [keyName]: k, amount: round2(v.amount) }))
+    .filter((i) => Math.abs(i.amount) > 0.001);
+  const operatingItems = items(operating, 'source');
+  const investingItems = items(investing, 'code');
+  const financingItems = items(financing, 'code');
+  const sumOf = (list) => round2(list.reduce((s, i) => s + i.amount, 0));
+  const operatingNet = sumOf(operatingItems);
+  const investingNet = sumOf(investingItems);
+  const financingNet = sumOf(financingItems);
 
   const opening_balance = from ? round2(openingAgg[0]?.balance || 0) : 0;
   const net_change = round2(operatingNet + investingNet + financingNet);
@@ -665,16 +674,26 @@ async function buildGlCashFlow(tenantId, from, to) {
   return {
     source: 'gl',
     operating: { items: operatingItems, net: operatingNet },
-    investing: {
-      items: Math.abs(investingNet) > 0.001 ? [{ label: 'Property & equipment', amount: investingNet }] : [],
-      net: investingNet,
-    },
+    investing: { items: investingItems, net: investingNet },
     financing: { items: financingItems, net: financingNet },
     opening_balance,
     net_change,
     closing_balance,
   };
 }
+
+const CASH_SOURCE_LABELS = {
+  sale: 'Sales & collections',
+  purchase: 'Supplier payments',
+  payroll: 'Payroll',
+  expense: 'Operating expenses',
+  manual: 'Other manual entries',
+  opening: 'Opening balances',
+  depreciation: 'Depreciation',
+  adjustment: 'Adjustments',
+  receipt: 'Money received',
+  vendor_bill: 'Supplier bills paid',
+};
 
 function resolveReportDateRange(options = {}) {
   const { from, to, period } = options;
@@ -2999,6 +3018,7 @@ async function buildJournalEntryDetail(tenantId, entryId) {
 }
 
 module.exports = {
+  ensureStandardAccounts,
   STANDARD_COA,
   seedChartOfAccounts,
   assertPeriodOpen,

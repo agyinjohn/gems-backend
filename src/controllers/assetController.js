@@ -1,4 +1,4 @@
-const { StorageLocation, Asset, AssetCategory, AssetLog, Product } = require('../models');
+const { StorageLocation, Asset, AssetCategory, AssetLog, Product, JournalEntry } = require('../models');
 const accounting = require('../services/accountingService');
 const audit = require('../utils/audit');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -188,7 +188,31 @@ const addAssetLog = async (req, res) => {
   res.status(201).json({ success: true, data: log });
 };
 
+/**
+ * Delete an asset entered by mistake. Its purchase entry in the books is
+ * reversed and its history removed. An asset that has been depreciated is in
+ * past accounts as a real asset: that one is disposed of, not deleted.
+ */
+const deleteAsset = async (req, res) => {
+  const asset = await Asset.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!asset) return res.status(404).json({ success: false, message: 'Asset not found.' });
+  const depreciated = await JournalEntry.countDocuments({ tenant_id: req.tenant_id, source_id: asset._id, status: 'posted', reference: /^DEPR-/ });
+  if (depreciated > 0) {
+    return res.status(409).json({ success: false, message: 'This asset has been depreciated in your accounts, so it cannot be deleted. Record a disposal instead.' });
+  }
+  try {
+    await accounting.voidJournalEntriesBySource(req.tenant_id, 'manual', asset._id, req.user._id, `Asset ${asset.asset_code} deleted`);
+  } catch (err) {
+    return res.status(409).json({ success: false, message: err.message });
+  }
+  await AssetLog.deleteMany({ tenant_id: req.tenant_id, asset_id: asset._id });
+  await asset.deleteOne();
+  await audit(req, 'DELETE_ASSET', 'assets', `${req.user.name} deleted asset "${asset.name}"`, { asset_code: asset.asset_code });
+  res.json({ success: true, message: 'Asset deleted.' });
+};
+
 module.exports = {
+  deleteAsset,
   getLocations, createLocation, updateLocation, deleteLocation,
   getAssetCategories, createAssetCategory, updateAssetCategory, deleteAssetCategory,
   getAssets, getAsset, createAsset, updateAsset, addAssetLog,

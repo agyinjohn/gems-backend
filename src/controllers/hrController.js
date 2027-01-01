@@ -35,6 +35,12 @@ const terminateEmployee = async (req, res) => {
   res.json({ success: true, message: 'Employee terminated.', data });
 };
 
+const deleteEmployee = async (req, res) => {
+  const data = await hr.deleteEmployee(req.tenant_id, req.params.id);
+  await audit(req, 'DELETE_EMPLOYEE', 'hr', `${req.user.name} deleted employee "${data.name}"`, { employee_id: data._id });
+  res.json({ success: true, message: 'Employee deleted.' });
+};
+
 const approveLeave = async (req, res) => {
   const data = await hr.approveLeaveRequest(req.tenant_id, req.params.id, req.user._id, req.body.status);
   res.json({ success: true, data });
@@ -116,6 +122,7 @@ const hrReport = async (req, res) => {
 };
 
 module.exports = {
+  deleteEmployee,
   listEmployees,
   getEmployee,
   listLinkableUsers,

@@ -159,6 +159,7 @@ const rotaTeam = [...signedIn, requireModule('hr'), authorize('business_owner', 
 router.get('/hr/jobs', hrTeam, people.listJobs);
 router.post('/hr/jobs', hrTeam, people.createJob);
 router.put('/hr/jobs/:id', hrTeam, people.updateJob);
+router.delete('/hr/jobs/:id', hrTeam, people.deleteJob);
 router.get('/hr/jobs/:id/applicants', hrTeam, people.listApplicants);
 router.post('/hr/jobs/:id/applicants', hrTeam, people.addApplicant);
 router.put('/hr/applicants/:id', hrTeam, people.updateApplicant);

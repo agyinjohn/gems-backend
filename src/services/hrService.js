@@ -30,6 +30,23 @@ async function createHoliday(tenantId, { name, date, is_recurring }, userId) {
   return PublicHoliday.create({ tenant_id: tenantId, name, date: new Date(date), is_recurring: !!is_recurring, created_by: userId });
 }
 
+async function updateHoliday(tenantId, id, { name, date, is_recurring }) {
+  const holiday = await PublicHoliday.findOne({ _id: id, tenant_id: tenantId });
+  if (!holiday) throw httpError('Holiday not found.', 404);
+  if (name !== undefined) {
+    if (!String(name).trim()) throw httpError('name is required.');
+    holiday.name = String(name).trim();
+  }
+  if (date !== undefined) {
+    const d = new Date(date);
+    if (Number.isNaN(+d)) throw httpError('The date is not valid.');
+    holiday.date = d;
+  }
+  if (is_recurring !== undefined) holiday.is_recurring = !!is_recurring;
+  await holiday.save();
+  return holiday;
+}
+
 async function deleteHoliday(tenantId, id) {
   const holiday = await PublicHoliday.findOneAndDelete({ _id: id, tenant_id: tenantId });
   if (!holiday) throw httpError('Holiday not found.', 404);
@@ -339,6 +356,35 @@ async function terminateEmployee(tenantId, id, { end_date, reason }) {
   return emp;
 }
 
+// Records that tie a person to the company's history. While any exist the
+// employee is terminated, never deleted, so payslips, leave and audits stay whole.
+const EMPLOYEE_HISTORY = [
+  ['PayrollRun', 'employee_id', 'payslips'], ['LeaveRequest', 'employee_id', 'leave'],
+  ['Attendance', 'employee_id', 'attendance'], ['EmployeeLoan', 'employee_id', 'loans'],
+  ['Appraisal', 'employee_id', 'appraisals'], ['ProjectTimeLog', 'employee_id', 'time logs'],
+  ['ConductCase', 'employee_id', 'conduct records'], ['TrainingRecord', 'employee_id', 'training'],
+  ['EmployeeChecklist', 'employee_id', 'checklists'], ['AssetLog', 'to_employee', 'asset history'],
+  ['Asset', 'assigned_to', 'assets'], ['ProjectTask', 'assignee_id', 'project tasks'],
+  ['WorkTask', 'assignee_id', 'tasks'], ['RotaShift', 'employee_id', 'rota shifts'],
+];
+
+/** Delete an employee added by mistake. Anyone with history must be terminated instead. */
+async function deleteEmployee(tenantId, id) {
+  const models = require('../models');
+  const emp = await Employee.findOne({ _id: id, tenant_id: tenantId });
+  if (!emp) throw httpError('Employee not found.', 404);
+  const found = [];
+  for (const [model, field, label] of EMPLOYEE_HISTORY) {
+    if (models[model] && await models[model].exists({ tenant_id: tenantId, [field]: emp._id })) found.push(label);
+  }
+  if (found.length) {
+    throw httpError(`${emp.name} has ${found.slice(0, 3).join(', ')}${found.length > 3 ? ' and more' : ''} on record, so they can't be deleted. Terminate them instead; their records stay.`, 409);
+  }
+  await Employee.updateMany({ tenant_id: tenantId, manager_id: emp._id }, { $unset: { manager_id: 1 } });
+  await emp.deleteOne();
+  return emp;
+}
+
 function slugifyLeaveType(value) {
   return String(value || 'annual').toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 }
@@ -347,6 +393,7 @@ async function approveLeaveRequest(tenantId, leaveId, reviewerId, status) {
   const leave = await LeaveRequest.findOne({ _id: leaveId, tenant_id: tenantId });
   if (!leave) throw httpError('Leave request not found.', 404);
   if (!['approved', 'rejected'].includes(status)) throw httpError('Invalid status.');
+  if (leave.status !== 'pending') throw httpError(`This request is already ${leave.status}.`);
 
   if (status === 'approved' && leave.status === 'pending') {
     const emp = await Employee.findById(leave.employee_id);
@@ -394,6 +441,80 @@ async function approveLeaveRequest(tenantId, leaveId, reviewerId, status) {
   leave.reviewed_by = reviewerId;
   await leave.save();
   return leave;
+}
+
+/** Days an approved leave took from the balance, given back when it is cancelled. */
+async function returnLeaveDays(tenantId, leave) {
+  const emp = await Employee.findOne({ _id: leave.employee_id, tenant_id: tenantId });
+  if (!emp) return;
+  const code = slugifyLeaveType(leave.leave_type);
+  const entry = (emp.leave_entitlements || []).find((e) => e.code === code);
+  if (!entry) return;
+  const days = await leaveDays(tenantId, leave.start_date, leave.end_date);
+  entry.used_days = Math.max(0, (entry.used_days || 0) - days);
+  emp.markModified('leave_entitlements');
+  await emp.save();
+}
+
+/**
+ * Cancel a leave request. A pending one simply stops; an approved one gives
+ * its days back. Rejected or already cancelled ones cannot be cancelled.
+ */
+async function cancelLeaveRequest(tenantId, id, userId, reason, branchFilter = {}) {
+  const leave = await LeaveRequest.findOne({ _id: id, tenant_id: tenantId, ...branchFilter });
+  if (!leave) throw httpError('Leave request not found.', 404);
+  if (!['pending', 'approved'].includes(leave.status)) throw httpError('Only a pending or approved request can be cancelled.');
+  if (leave.status === 'approved') await returnLeaveDays(tenantId, leave);
+  leave.status = 'cancelled';
+  leave.cancelled_by = userId;
+  leave.cancel_reason = String(reason || '').trim().slice(0, 300) || undefined;
+  await leave.save();
+  return leave;
+}
+
+/** Change a request still waiting for a decision. */
+async function updateLeaveRequest(tenantId, id, body, branchFilter = {}) {
+  const leave = await LeaveRequest.findOne({ _id: id, tenant_id: tenantId, ...branchFilter });
+  if (!leave) throw httpError('Leave request not found.', 404);
+  if (leave.status !== 'pending') throw httpError('Only a pending request can be changed. Cancel it and raise a new one.');
+  const { leave_type, start_date, end_date, reason } = body || {};
+  if (leave_type !== undefined) leave.leave_type = leave_type || 'annual';
+  if (start_date !== undefined) leave.start_date = start_date;
+  if (end_date !== undefined) leave.end_date = end_date;
+  if (reason !== undefined) leave.reason = reason;
+  if (new Date(leave.end_date) < new Date(leave.start_date)) throw httpError('The end date is before the start date.');
+  await leave.save();
+  return leave;
+}
+
+/** A leave type nobody has used is deleted; one in use is archived so old requests keep their name. */
+async function deleteLeaveType(tenantId, id) {
+  const type = await LeaveType.findOne({ _id: id, tenant_id: tenantId });
+  if (!type) throw httpError('Leave type not found.', 404);
+  const requests = await LeaveRequest.find({ tenant_id: tenantId }).select('leave_type').lean();
+  const used = requests.some((r) => slugifyLeaveType(r.leave_type) === type.code);
+  if (used) {
+    type.is_active = false;
+    await type.save();
+    return { archived: true, type };
+  }
+  await LeaveType.deleteOne({ _id: type._id });
+  return { archived: false, type };
+}
+
+/** Change what an active loan deducts each month, or its reason. */
+async function updateLoan(tenantId, id, { monthly_deduction, reason }) {
+  const loan = await EmployeeLoan.findOne({ _id: id, tenant_id: tenantId });
+  if (!loan) throw httpError('Loan not found.', 404);
+  if (loan.status !== 'active') throw httpError('Only an active loan can be changed.');
+  if (monthly_deduction !== undefined) {
+    const m = round2(parseFloat(monthly_deduction));
+    if (!m || m <= 0) throw httpError('monthly_deduction must be greater than zero.');
+    loan.monthly_deduction = m;
+  }
+  if (reason !== undefined) loan.reason = String(reason || '');
+  await loan.save();
+  return loan;
 }
 
 function round2(n) {
@@ -1401,6 +1522,12 @@ async function markPayrollBatchPaid(tenantId, id) {
 }
 
 module.exports = {
+  deleteEmployee,
+  updateHoliday,
+  cancelLeaveRequest,
+  updateLeaveRequest,
+  deleteLeaveType,
+  updateLoan,
   listEmployees,
   getEmployee,
   listLinkableUsers,

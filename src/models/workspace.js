@@ -485,6 +485,72 @@ rotaShiftSchema.index({ tenant_id: 1, date: 1, branch_id: 1 });
 rotaShiftSchema.index({ tenant_id: 1, employee_id: 1, date: 1 });
 withJson(rotaShiftSchema);
 
+// ── CAPITAL — money owners, partners and investors put in or take out ───────
+// Each entry posts one journal entry (source 'capital'); voiding reverses it.
+const capitalEntrySchema = new Schema({
+  tenant_id:        { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:        { type: Schema.Types.ObjectId, ref: 'Branch' },
+  type:             { type: String, enum: ['contribution', 'withdrawal'], required: true },
+  contributor_name: { type: String, required: true, trim: true, maxlength: 120 },
+  contributor_kind: { type: String, enum: ['owner', 'partner', 'investor'], default: 'owner' },
+  amount:           { type: Number, required: true, min: 0.01 },
+  method:           { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'cheque', 'card'], default: 'bank_transfer' },
+  entry_date:       { type: Date, required: true },
+  reference:        { type: String, trim: true, maxlength: 60 },
+  notes:            { type: String, maxlength: 1000 },
+  status:           { type: String, enum: ['posted', 'voided'], default: 'posted' },
+  journal_entry_id: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  void_reason:      String,
+  voided_at:        Date,
+  voided_by:        { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by:       { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name:  String,
+}, { timestamps: true });
+capitalEntrySchema.index({ tenant_id: 1, status: 1, entry_date: -1 });
+
+// ── INVESTMENT — money the business puts to work elsewhere ──────────────────
+// The placement posts one journal entry (source 'investment'); every return,
+// cash-out or write-off is a movement with its own entry.
+const investmentMovementSchema = new Schema({
+  type:             { type: String, enum: ['return', 'cash_out', 'write_off'], required: true },
+  amount:           { type: Number, required: true, min: 0.01 },
+  principal_part:   { type: Number, default: 0 },   // how much of the original sum it settles
+  gain_part:        { type: Number, default: 0 },   // above the principal: a gain; a write-off: a loss
+  movement_date:    { type: Date, required: true },
+  method:           { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'cheque', 'card'], default: 'bank_transfer' },
+  notes:            { type: String, maxlength: 500 },
+  status:           { type: String, enum: ['posted', 'voided'], default: 'posted' },
+  journal_entry_id: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  void_reason:      String,
+  created_by:       { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name:  String,
+}, { timestamps: true });
+
+const investmentSchema = new Schema({
+  tenant_id:        { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  branch_id:        { type: Schema.Types.ObjectId, ref: 'Branch' },
+  name:             { type: String, required: true, trim: true, maxlength: 150 },
+  kind:             { type: String, enum: ['fixed_deposit', 'treasury_bill', 'bonds', 'shares', 'mutual_fund', 'property', 'business', 'other'], default: 'fixed_deposit' },
+  institution:      { type: String, trim: true, maxlength: 150 },
+  amount:           { type: Number, required: true, min: 0.01 },
+  method:           { type: String, enum: ['cash', 'mobile_money', 'bank_transfer', 'cheque', 'card'], default: 'bank_transfer' },
+  invested_on:      { type: Date, required: true },
+  rate_pct:         { type: Number, min: 0, max: 1000 },
+  maturity_date:    Date,
+  reference:        { type: String, trim: true, maxlength: 60 },
+  notes:            { type: String, maxlength: 1000 },
+  status:           { type: String, enum: ['active', 'closed', 'voided'], default: 'active' },
+  movements:        [investmentMovementSchema],
+  journal_entry_id: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+  void_reason:      String,
+  voided_at:        Date,
+  voided_by:        { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by:       { type: Schema.Types.ObjectId, ref: 'User' },
+  created_by_name:  String,
+}, { timestamps: true });
+investmentSchema.index({ tenant_id: 1, status: 1, invested_on: -1 });
+[capitalEntrySchema, investmentSchema, investmentMovementSchema].forEach(withJson);
+
 module.exports = {
   Announcement:      mongoose.model('Announcement', announcementSchema),
   StaffConversation: mongoose.model('StaffConversation', staffConversationSchema),
@@ -506,5 +572,7 @@ module.exports = {
   ConductCase:       mongoose.model('ConductCase', conductCaseSchema),
   TrainingRecord:    mongoose.model('TrainingRecord', trainingRecordSchema),
   RotaShift:         mongoose.model('RotaShift', rotaShiftSchema),
+  CapitalEntry:      mongoose.model('CapitalEntry', capitalEntrySchema),
+  Investment:        mongoose.model('Investment', investmentSchema),
   withJson,
 };

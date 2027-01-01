@@ -143,6 +143,9 @@ router.patch('/platform/tenants/:id/activate', authenticate, platformAdminOnly, 
 
 // MY TENANT â€” business owner sees their own tenant
 router.get('/my-tenant', authenticate, requireTenant, tenant.getMyTenant);
+router.put('/my-tenant', authenticate, requireTenant, businessOwnerOnly, tenant.updateMyTenant);
+// The company logo, for invoices, quotes and statements. Owner only; no shop needed.
+router.post('/my-tenant/logo', authenticate, requireTenant, businessOwnerOnly, imageUpload.single('image'), upload.uploadLogo);
 
 // BRANCHES
 router.get('/branches', authenticate, requireTenant, branch.getBranches);
@@ -394,7 +397,7 @@ router.get('/products', authenticate, requireTenant, inventory.getProducts);
 router.get('/products/:id', authenticate, requireTenant, inventory.getProduct);
 router.post('/products', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), inventory.createProduct);
 router.put('/products/:id', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), inventory.updateProduct);
-router.delete('/products/:id', authenticate, requireTenant, businessOwnerOnly, inventory.deleteProduct);
+router.delete('/products/:id', authenticate, requireTenant, authorize('business_owner', 'inventory.delete'), inventory.deleteProduct);
 router.post('/products/:id/adjust-stock', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), inventory.adjustStock);
 router.get('/products/:id/movements', authenticate, requireTenant, inventory.getStockMovements);
 router.get('/stock-movements', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant'), inventory.getAllStockMovements);
@@ -412,6 +415,8 @@ const stockKeepers = authorize('business_owner','branch_manager','warehouse_staf
 router.get('/inventory/batches', authenticate, requireTenant, stockKeepers, lotCtl.listBatches);
 router.get('/inventory/batches/:id/trace', authenticate, requireTenant, stockKeepers, lotCtl.traceBatch);
 router.post('/inventory/batches/:id/write-off', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.writeOff);
+router.put('/inventory/batches/:id', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.updateBatch);
+router.put('/serials/:id', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), lotCtl.updateSerial);
 router.get('/serials', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.listSerials);
 router.get('/serials/lookup', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','accountant','sales_staff'), lotCtl.lookup);
 router.post('/serials/:id/events', authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff','sales_staff'), lotCtl.addEvent);
@@ -811,6 +816,8 @@ router.get('/orders/:id/invoice', authenticate, requireTenant, async (req, res) 
 router.get('/orders/:id', authenticate, requireTenant, orders.getOrder);
 router.post('/orders', authenticate, requireTenant, authorize('business_owner', 'sales_staff'), orders.createOrder);
 router.patch('/orders/:id/status', authenticate, requireTenant, authorize('business_owner', 'sales_staff'), orders.updateOrderStatus);
+router.put('/orders/:id', authenticate, requireTenant, authorize('business_owner', 'branch_manager', 'sales_staff'), orders.updateOrder);
+router.post('/orders/:id/void', authenticate, requireTenant, authorize('business_owner', 'branch_manager'), orders.voidOrder);
 router.patch('/orders/:id/pay', authenticate, requireTenant, authorize('business_owner', 'sales_staff', 'accountant'), async (req, res) => {
   const { payment_method } = req.body;
   const order = await Order.findOne({ _id: req.params.id, tenant_id: req.tenant_id, payment_status: 'pending', source: 'internal' });
@@ -963,7 +970,7 @@ router.patch('/banners/:id', authenticate, requireTenant, requireFeature('storef
   if (!data) return res.status(404).json({ success: false, message: 'Banner not found.' });
   res.json({ success: true, data });
 });
-router.delete('/banners/:id', authenticate, requireTenant, requireFeature('storefront'), businessOwnerOnly, async (req, res) => {
+router.delete('/banners/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await StoreBanner.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
   res.json({ success: true });
 });
@@ -1009,13 +1016,13 @@ router.get('/jobs',              authenticate, requireTenant, jobManagers, jobs.
 router.post('/jobs',             authenticate, requireTenant, jobManagers, jobs.create);
 router.get('/jobs/:id',          authenticate, requireTenant, jobManagers, jobs.get);
 router.put('/jobs/:id',          authenticate, requireTenant, jobManagers, jobs.update);
-router.delete('/jobs/:id',       authenticate, requireTenant, businessOwnerOnly, jobs.remove);
+router.delete('/jobs/:id',       authenticate, requireTenant, authorize('business_owner', 'work.delete'), jobs.remove);
 router.post('/jobs/:id/invoice', authenticate, requireTenant, jobManagers, jobs.invoice);
 
 router.post('/contracts',                             authenticate, requireTenant, contractManagers, contracts.create);
 router.get('/contracts/:id',                          authenticate, requireTenant, contractManagers, contracts.get);
 router.put('/contracts/:id',                          authenticate, requireTenant, contractManagers, contracts.update);
-router.delete('/contracts/:id',                       authenticate, requireTenant, businessOwnerOnly, contracts.remove);
+router.delete('/contracts/:id',                       authenticate, requireTenant, authorize('business_owner', 'work.delete'), contracts.remove);
 router.post('/contracts/:id/projects/:projectId',     authenticate, requireTenant, contractManagers, contracts.linkProject);
 router.delete('/contracts/:id/projects/:projectId',   authenticate, requireTenant, contractManagers, contracts.unlinkProject);
 router.post('/contracts/:id/documents',               authenticate, requireTenant, contractManagers, hrDocUpload.single('file'), contracts.uploadDocument);
@@ -1044,7 +1051,7 @@ router.get('/project-tasks/mine',           authenticate, requireTenant, require
 router.post('/projects',                   authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.create);
 router.get('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projects.get);
 router.put('/projects/:id',                authenticate, requireTenant, requireFeature('projects'), projectManagers, projects.update);
-router.delete('/projects/:id',             authenticate, requireTenant, requireFeature('projects'), businessOwnerOnly, projects.remove);
+router.delete('/projects/:id',             authenticate, requireTenant, requireFeature('projects'), authorize('business_owner', 'work.delete'), projects.remove);
 router.get('/projects/:id/financials',     authenticate, requireTenant, requireFeature('projects'), projects.financials);
 
 router.post('/projects/:id/milestones',              authenticate, requireTenant, requireFeature('projects'), projects.leadOrManager, projects.addMilestone);
@@ -1140,6 +1147,8 @@ router.get('/service-requests',               authenticate, requireTenant, servi
 router.get('/service-requests/:id',           authenticate, requireTenant, serviceManagers, serviceRequests.get);
 router.post('/service-requests/:id/quote',    authenticate, requireTenant, serviceManagers, serviceRequests.quote);
 router.patch('/service-requests/:id/stage',   authenticate, requireTenant, serviceManagers, serviceRequests.setStage);
+router.put('/service-requests/:id',           authenticate, requireTenant, serviceManagers, serviceRequests.update);
+router.delete('/service-requests/:id',        authenticate, requireTenant, serviceManagers, serviceRequests.remove);
 
 router.get('/labour/board',      authenticate, requireTenant, requireFeature('projects'), projectManagers, labour.board);
 router.get('/labour/by-project', authenticate, requireTenant, requireFeature('projects'), projectManagers, labour.byProject);
@@ -1274,7 +1283,41 @@ router.post('/coupons', authenticate, requireTenant, requireFeature('storefront'
   });
   res.status(201).json({ success: true, data });
 });
-router.delete('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), businessOwnerOnly, async (req, res) => {
+/** Change a coupon, or switch it off for now without losing its use count. */
+router.put('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.edit'), async (req, res) => {
+  const coupon = await Coupon.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!coupon) return res.status(404).json({ success: false, message: 'Coupon not found.' });
+  const b = req.body || {};
+  if (b.code !== undefined) {
+    const code = String(b.code).toUpperCase().trim();
+    if (!/^[A-Z0-9_-]{2,30}$/.test(code)) return res.status(400).json({ success: false, message: 'Use 2 to 30 letters, numbers, dashes or underscores for the code.' });
+    if (code !== coupon.code && await Coupon.exists({ tenant_id: req.tenant_id, code, _id: { $ne: coupon._id } })) {
+      return res.status(409).json({ success: false, message: 'Another coupon already uses that code.' });
+    }
+    coupon.code = code;
+  }
+  if (b.discount_type !== undefined) {
+    if (!['percent', 'fixed'].includes(b.discount_type)) return res.status(400).json({ success: false, message: 'Choose percent or a fixed amount.' });
+    coupon.discount_type = b.discount_type;
+  }
+  if (b.discount_value !== undefined) {
+    const v = parseFloat(b.discount_value);
+    if (!(v > 0)) return res.status(400).json({ success: false, message: 'Enter a discount above zero.' });
+    coupon.discount_value = v;
+  }
+  if (coupon.discount_type === 'percent' && coupon.discount_value > 100) return res.status(400).json({ success: false, message: 'A percentage discount cannot be more than 100.' });
+  if (b.min_order_amount !== undefined) coupon.min_order_amount = Math.max(0, parseFloat(b.min_order_amount) || 0);
+  if (b.max_uses !== undefined) coupon.max_uses = Math.max(0, parseInt(b.max_uses, 10) || 0);
+  if (b.expires_at !== undefined) {
+    const d = b.expires_at ? new Date(b.expires_at) : null;
+    if (d && Number.isNaN(+d)) return res.status(400).json({ success: false, message: 'The expiry date is not valid.' });
+    coupon.expires_at = d;
+  }
+  if (typeof b.is_active === 'boolean') coupon.is_active = b.is_active;
+  await coupon.save();
+  res.json({ success: true, message: 'Coupon updated.', data: coupon });
+});
+router.delete('/coupons/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await Coupon.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
   res.json({ success: true, message: 'Coupon deleted.' });
 });
@@ -1314,7 +1357,7 @@ router.patch('/promotions/:id', authenticate, requireTenant, requireFeature('sto
   res.json({ success: true, data });
 });
 
-router.delete('/promotions/:id', authenticate, requireTenant, requireFeature('storefront'), businessOwnerOnly, async (req, res) => {
+router.delete('/promotions/:id', authenticate, requireTenant, requireFeature('storefront'), authorize('business_owner', 'orders.delete'), async (req, res) => {
   await Promotion.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id });
   res.json({ success: true });
 });
@@ -1456,6 +1499,7 @@ router.delete('/storefront/cart/:cartId', async (req, res) => {
 router.get('/money/options',                        authenticate, requireTenant, moneyCtl.options);
 router.post('/money/received',                      authenticate, requireTenant, moneyCtl.recordReceived);
 router.post('/money/received/:id/void',             authenticate, requireTenant, moneyCtl.voidReceived);
+router.put('/money/received/:id',                   authenticate, requireTenant, moneyCtl.updateReceived);
 router.get('/money/expenses',                       authenticate, requireTenant, moneyCtl.listExpenses);
 router.post('/money/expenses',                      authenticate, requireTenant, moneyCtl.recordExpense);
 router.get('/money/receipts/:kind/:id',             authenticate, requireTenant, moneyCtl.receipt);
@@ -1501,11 +1545,13 @@ router.get('/suppliers', authenticate, requireTenant, requireModule('procurement
 router.post('/suppliers', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.createSupplier);
 router.put('/suppliers/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.updateSupplier);
 router.delete('/suppliers/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.deactivateSupplier);
+router.patch('/suppliers/:id/restore', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.restoreSupplier);
 
 router.get('/purchase-orders', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), procurement.listPurchaseOrders);
 router.get('/purchase-orders/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), procurement.getPurchaseOrder);
 router.post('/purchase-orders', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.createPurchaseOrder);
 router.put('/purchase-orders/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.updatePurchaseOrder);
+router.delete('/purchase-orders/:id', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.deletePurchaseOrder);
 router.patch('/purchase-orders/:id/submit', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.submitPurchaseOrder);
 router.patch('/purchase-orders/:id/approve', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementApproveRoles), procurement.approvePurchaseOrder);
 router.patch('/purchase-orders/:id/send', authenticate, requireTenant, requireModule('procurement'), requireFeature('procurement'), authorize(...procurementRoles), procurement.sendPurchaseOrder);
@@ -1638,7 +1684,8 @@ router.patch('/ess/leave-requests/:id/cancel', authenticate, async (req, res) =>
   const leave = await LeaveRequest.findOne({ _id: req.params.id, employee_id: employee._id });
   if (!leave) return res.status(404).json({ success: false, message: 'Leave request not found.' });
   if (leave.status !== 'pending') return res.status(400).json({ success: false, message: 'Only pending requests can be cancelled.' });
-  leave.status = 'rejected';
+  leave.status = 'cancelled';
+  leave.cancelled_by = req.user._id;
   await leave.save();
   res.json({ success: true, data: leave });
 });
@@ -1697,9 +1744,24 @@ router.post('/departments', authenticate, requireTenant, authorize('business_own
 });
 router.put('/departments/:id', authenticate, requireTenant, authorize('business_owner', 'hr_manager'), async (req, res) => {
   const { name, description } = req.body;
-  const data = await Department.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, { name, description }, { new: true });
+  if (name !== undefined && !String(name).trim()) return res.status(400).json({ success: false, message: 'name required.' });
+  const set = {};
+  if (name !== undefined) set.name = String(name).trim();
+  if (description !== undefined) set.description = description;
+  const data = await Department.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, set, { new: true });
   if (!data) return res.status(404).json({ success: false, message: 'Department not found.' });
   res.json({ success: true, data });
+});
+// A department with people in it can't go; move them first so nobody is left pointing at nothing.
+router.delete('/departments/:id', authenticate, requireTenant, authorize('business_owner', 'hr_manager'), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: 'Department not found.' });
+  const dept = await Department.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!dept) return res.status(404).json({ success: false, message: 'Department not found.' });
+  const people = await Employee.countDocuments({ tenant_id: req.tenant_id, department_id: dept._id, status: { $ne: 'terminated' } });
+  if (people) return res.status(409).json({ success: false, message: `${people} employee${people > 1 ? 's are' : ' is'} still in ${dept.name}. Move them to another department first.` });
+  await Employee.updateMany({ tenant_id: req.tenant_id, department_id: dept._id }, { $unset: { department_id: 1 } });
+  await dept.deleteOne();
+  res.json({ success: true, message: 'Department deleted.' });
 });
 
 // EMPLOYEES & HR
@@ -1712,6 +1774,7 @@ router.get('/employees/:id', authenticate, requireTenant, requireModule('hr'), h
 router.post('/employees', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.createEmployee);
 router.put('/employees/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.updateEmployee);
 router.patch('/employees/:id/terminate', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.terminateEmployee);
+router.delete('/employees/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), hr.deleteEmployee);
 router.post(
   '/employees/:id/documents',
   authenticate,
@@ -1759,6 +1822,13 @@ router.post('/attendance', authenticate, requireTenant, requireModule('hr'), aut
     { upsert: true, new: true }
   );
   res.status(201).json({ success: true, data });
+});
+
+router.delete('/attendance/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ success: false, message: 'Attendance record not found.' });
+  const data = await Attendance.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+  if (!data) return res.status(404).json({ success: false, message: 'Attendance record not found.' });
+  res.json({ success: true, message: 'Attendance record deleted.' });
 });
 
 // Clock in/out — HR marking on behalf of an employee
@@ -1822,8 +1892,17 @@ router.post('/leave-types', authenticate, requireTenant, requireModule('hr'), au
 });
 router.patch('/leave-types/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
   const hrService = require('../services/hrService');
-  const data = await hrService.updateLeaveType(req.tenant_id, req.params.id, req.body);
-  res.json({ success: true, data });
+  try {
+    const data = await hrService.updateLeaveType(req.tenant_id, req.params.id, req.body);
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
+router.delete('/leave-types/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const { archived, type } = await hrService.deleteLeaveType(req.tenant_id, req.params.id);
+    res.json({ success: true, data: { archived, type }, message: archived ? `${type.name} has been used, so it was switched off instead. Old requests keep it.` : 'Leave type deleted.' });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
 
 // ── PUBLIC HOLIDAYS ────────────────────────────────────────────────────────
@@ -1839,10 +1918,19 @@ router.post('/holidays', authenticate, requireTenant, requireModule('hr'), autho
     res.status(201).json({ success: true, data });
   } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
+router.put('/holidays/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const data = await hrService.updateHoliday(req.tenant_id, req.params.id, req.body);
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
 router.delete('/holidays/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
   const hrService = require('../services/hrService');
-  await hrService.deleteHoliday(req.tenant_id, req.params.id);
-  res.json({ success: true });
+  try {
+    await hrService.deleteHoliday(req.tenant_id, req.params.id);
+    res.json({ success: true });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
 });
 
 // LEAVE REQUESTS
@@ -1860,6 +1948,21 @@ router.post('/leave-requests', authenticate, requireTenant, requireModule('hr'),
   res.status(201).json({ success: true, data });
 });
 router.patch('/leave-requests/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager', 'branch_manager'), hr.approveLeave);
+router.put('/leave-requests/:id', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const data = await hrService.updateLeaveRequest(req.tenant_id, req.params.id, req.body, req.branchFilter || {});
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
+router.patch('/leave-requests/:id/cancel', authenticate, requireTenant, requireModule('hr'), authorize('business_owner', 'hr_manager', 'branch_manager'), async (req, res) => {
+  const hrService = require('../services/hrService');
+  try {
+    const before = await LeaveRequest.findOne({ _id: req.params.id, tenant_id: req.tenant_id }).select('status').lean();
+    const data = await hrService.cancelLeaveRequest(req.tenant_id, req.params.id, req.user._id, req.body?.reason, req.branchFilter || {});
+    res.json({ success: true, data, message: before?.status === 'approved' ? 'Leave cancelled and the days given back.' : 'Leave request cancelled.' });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
 
 // PAYROLL
 router.get('/payroll', authenticate, requireTenant, requireModule('hr'), async (req, res) => {
@@ -2009,6 +2112,12 @@ router.get('/loans/:id', authenticate, requireTenant, requireModule('hr'), async
   const data = await hrService.getLoan(req.tenant_id, req.params.id);
   res.json({ success: true, data });
 });
+router.put('/loans/:id', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
+  try {
+    const data = await hrService.updateLoan(req.tenant_id, req.params.id, req.body);
+    res.json({ success: true, data });
+  } catch (err) { res.status(err.status || 500).json({ success: false, message: err.message }); }
+});
 router.patch('/loans/:id/cancel', authenticate, requireTenant, requireModule('hr'), authorize(...hrRoles), async (req, res) => {
   const data = await hrService.cancelLoan(req.tenant_id, req.params.id);
   res.json({ success: true, data });
@@ -2078,7 +2187,10 @@ router.get('/customers', authenticate, requireTenant, requireModule('crm'), asyn
   // The header search sent ?search= and got every customer back, then kept
   // three. Search and a limit are now honoured; without them, as before.
   const filter = { tenant_id: req.tenant_id, ...(req.branchFilter || {}) };
-  const { search } = req.query;
+  const { search, status } = req.query;
+  // Archived customers are left out of lists and pickers unless asked for.
+  if (status === 'archived') filter.is_active = false;
+  else if (status !== 'all') filter.is_active = { $ne: false };
   if (search && String(search).trim()) {
     const re = searchPattern(search);
     filter.$or = [{ name: re }, { email: re }, { phone: re }, { company: re }];
@@ -2099,6 +2211,32 @@ router.post('/customers', authenticate, requireTenant, requireModule('crm'), aut
 // 'crm.manage' lets a custom role with that action through; built-in roles go by name.
 const crmWriters = ['business_owner', 'sales_staff', 'crm.manage'];
 const customerScope = (req) => ({ tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+
+// Everything that can point at a customer. One with any of it is archived, not
+// deleted, so old orders, invoices and quotes keep their customer.
+const CUSTOMER_HISTORY = ['Order', 'Invoice', 'CreditNote', 'Quote', 'RecurringInvoice', 'Job', 'Project', 'Contract', 'StockSerial', 'Lead'];
+async function customersWithHistory(tenantId, ids) {
+  const models = require('../models');
+  const oids = ids.map((id) => new mongoose.Types.ObjectId(String(id)));
+  const found = await Promise.all(CUSTOMER_HISTORY.map((m) => models[m].distinct('customer_id', { tenant_id: tenantId, customer_id: { $in: oids } })));
+  return new Set(found.flat().map(String));
+}
+/** Delete the customers with no history, archive the rest. */
+async function removeCustomers(req, ids) {
+  const valid = ids.filter((id) => mongoose.isValidObjectId(id));
+  const rows = await Customer.find({ _id: { $in: valid }, ...customerScope(req) }).select('_id');
+  const mine = rows.map((r) => String(r._id));
+  if (!mine.length) return { deleted: 0, archived: 0, found: 0 };
+  const kept = await customersWithHistory(req.tenant_id, mine);
+  const toDelete = mine.filter((id) => !kept.has(id));
+  const toArchive = mine.filter((id) => kept.has(id));
+  if (toDelete.length) {
+    await Customer.deleteMany({ _id: { $in: toDelete }, tenant_id: req.tenant_id });
+    await ContactHistory.deleteMany({ tenant_id: req.tenant_id, customer_id: { $in: toDelete } });
+  }
+  if (toArchive.length) await Customer.updateMany({ _id: { $in: toArchive }, tenant_id: req.tenant_id }, { is_active: false, archived_at: new Date() });
+  return { deleted: toDelete.length, archived: toArchive.length, found: mine.length };
+}
 
 // Bulk import. Rows are validated one by one so a bad row is reported rather
 // than sinking the whole file; phone/email duplicates already on file (or
@@ -2146,14 +2284,25 @@ router.put('/customers/:id', authenticate, requireTenant, requireModule('crm'), 
 router.post('/customers/bulk-delete', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
   const { ids } = req.body;
   if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ success: false, message: 'ids must be a non-empty array.' });
-  const r = await Customer.deleteMany({ _id: { $in: ids }, ...customerScope(req) });
-  res.json({ success: true, data: { deleted: r.deletedCount } });
+  if (ids.length > 2000) return res.status(400).json({ success: false, message: 'Maximum 2000 at a time.' });
+  const r = await removeCustomers(req, ids);
+  res.json({ success: true, data: r });
 });
 
 router.delete('/customers/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
-  const data = await Customer.findOneAndDelete({ _id: req.params.id, ...customerScope(req) });
+  const r = await removeCustomers(req, [req.params.id]);
+  if (!r.found) return res.status(404).json({ success: false, message: 'Customer not found.' });
+  res.json({
+    success: true,
+    data: { archived: r.archived === 1 },
+    message: r.archived ? 'This customer has orders, invoices or other history, so they were archived. You can restore them from Archived.' : 'Customer deleted.',
+  });
+});
+
+router.patch('/customers/:id/restore', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const data = await Customer.findOneAndUpdate({ _id: req.params.id, ...customerScope(req) }, { is_active: true, $unset: { archived_at: 1 } }, { new: true });
   if (!data) return res.status(404).json({ success: false, message: 'Customer not found.' });
-  res.json({ success: true });
+  res.json({ success: true, data });
 });
 
 // CRM - LEADS
@@ -2168,15 +2317,37 @@ router.post('/leads', authenticate, requireTenant, requireModule('crm'), authori
   const data = await Lead.create({ tenant_id: req.tenant_id, branch_id: await resolveWriteBranchId(req), customer_id: customer_id || null, title, stage: stage || 'new', value: value || 0, assigned_to: assigned_to || null, notes, next_followup: next_followup || null });
   res.status(201).json({ success: true, data });
 });
+const leadScope = (req) => ({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
 router.patch('/leads/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
-  const { stage, value, notes, next_followup } = req.body;
+  const b = req.body || {};
   const update = {};
-  if (stage !== undefined) update.stage = stage;
-  if (value !== undefined) update.value = value;
-  if (notes !== undefined) update.notes = notes;
-  if (next_followup !== undefined) update.next_followup = next_followup;
-  const data = await Lead.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, update, { new: true });
-  res.json({ success: true, data });
+  if (b.title !== undefined) {
+    const title = String(b.title || '').trim();
+    if (!title) return res.status(400).json({ success: false, message: 'title required.' });
+    update.title = title;
+  }
+  if (b.stage !== undefined) update.stage = b.stage;
+  if (b.value !== undefined) {
+    const v = Number(b.value);
+    if (!Number.isFinite(v) || v < 0) return res.status(400).json({ success: false, message: 'Value must be zero or more.' });
+    update.value = v;
+  }
+  if (b.notes !== undefined) update.notes = b.notes;
+  if (b.next_followup !== undefined) update.next_followup = b.next_followup || null;
+  if (b.customer_id !== undefined) update.customer_id = b.customer_id || null;
+  if (b.assigned_to !== undefined) update.assigned_to = b.assigned_to || null;
+  try {
+    const data = await Lead.findOneAndUpdate(leadScope(req), update, { new: true, runValidators: true });
+    if (!data) return res.status(404).json({ success: false, message: 'Lead not found.' });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.name === 'ValidationError' || err.name === 'CastError' ? 'Check the stage, customer and person assigned.' : err.message });
+  }
+});
+router.delete('/leads/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const data = await Lead.findOneAndDelete(leadScope(req));
+  if (!data) return res.status(404).json({ success: false, message: 'Lead not found.' });
+  res.json({ success: true, message: 'Lead deleted.' });
 });
 
 // CRM - CONTACT HISTORY
@@ -2189,6 +2360,26 @@ router.post('/contact-history', authenticate, requireTenant, requireModule('crm'
   const { customer_id, type, notes, contact_date } = req.body;
   const data = await ContactHistory.create({ tenant_id: req.tenant_id, branch_id: await resolveWriteBranchId(req), customer_id: customer_id || null, type: type || 'call', notes, contact_date: contact_date || Date.now(), created_by: req.user._id });
   res.status(201).json({ success: true, data });
+});
+router.put('/contact-history/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const b = req.body || {};
+  const update = {};
+  if (b.customer_id !== undefined) update.customer_id = b.customer_id || null;
+  if (b.type !== undefined) update.type = b.type;
+  if (b.notes !== undefined) update.notes = b.notes;
+  if (b.contact_date !== undefined) update.contact_date = b.contact_date || Date.now();
+  try {
+    const data = await ContactHistory.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) }, update, { new: true, runValidators: true });
+    if (!data) return res.status(404).json({ success: false, message: 'Entry not found.' });
+    res.json({ success: true, data });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.name === 'ValidationError' || err.name === 'CastError' ? 'Check the type, customer and date.' : err.message });
+  }
+});
+router.delete('/contact-history/:id', authenticate, requireTenant, requireModule('crm'), authorize(...crmWriters), async (req, res) => {
+  const data = await ContactHistory.findOneAndDelete({ _id: req.params.id, tenant_id: req.tenant_id, ...(req.branchFilter || {}) });
+  if (!data) return res.status(404).json({ success: false, message: 'Entry not found.' });
+  res.json({ success: true, message: 'Entry deleted.' });
 });
 
 
@@ -2203,6 +2394,20 @@ router.use('/', accountingRouter);
 
 // The company's workspace: data export, staff communication, calendar, documents.
 router.use(require('./workspace'));
+
+// CAPITAL & INVESTMENT — owners' money in and out, and money the business invests.
+const capital = require('../controllers/capitalController');
+const financeTeam = authorize('business_owner', 'accountant');
+router.get('/capital',                         authenticate, requireTenant, financeTeam, capital.listCapital);
+router.post('/capital',                        authenticate, requireTenant, financeTeam, capital.createCapital);
+router.put('/capital/:id',                     authenticate, requireTenant, financeTeam, capital.updateCapital);
+router.post('/capital/:id/void',               authenticate, requireTenant, financeTeam, capital.voidCapital);
+router.get('/investments',                     authenticate, requireTenant, financeTeam, capital.listInvestments);
+router.post('/investments',                    authenticate, requireTenant, financeTeam, capital.createInvestment);
+router.put('/investments/:id',                 authenticate, requireTenant, financeTeam, capital.updateInvestment);
+router.post('/investments/:id/void',           authenticate, requireTenant, financeTeam, capital.voidInvestment);
+router.post('/investments/:id/movements',      authenticate, requireTenant, financeTeam, capital.addMovement);
+router.post('/investments/:id/movements/:movementId/void', authenticate, requireTenant, financeTeam, capital.voidMovement);
 
 // STORAGE LOCATIONS
 const assets = require('../controllers/assetController');
@@ -2222,6 +2427,7 @@ router.get('/assets',                 authenticate, requireTenant, assets.getAss
 router.get('/assets/:id',             authenticate, requireTenant, assets.getAsset);
 router.post('/assets',                authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), assets.createAsset);
 router.put('/assets/:id',             authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), assets.updateAsset);
+router.delete('/assets/:id',          authenticate, requireTenant, authorize('business_owner', 'branch_manager', 'inventory.delete'), assets.deleteAsset);
 router.post('/assets/:id/log',        authenticate, requireTenant, authorize('business_owner','branch_manager','warehouse_staff'), assets.addAssetLog);
 
 // CHAT

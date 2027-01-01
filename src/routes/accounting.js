@@ -736,6 +736,45 @@ router.post('/invoices', authorize('business_owner', 'accountant', 'sales_staff'
   res.status(201).json({ success: true, data: inv });
 });
 
+/** Price invoice or bill lines: each line's total includes its tax. */
+function priceLines(lines) {
+  let subtotal = 0; let tax_amount = 0;
+  const enriched = lines.map((l) => {
+    const qty = parseFloat(l.quantity || 1); const price = parseFloat(l.unit_price || 0); const rate = parseFloat(l.tax_rate || 0);
+    const lineTotal = qty * price; const lineTax = lineTotal * (rate / 100);
+    subtotal += lineTotal; tax_amount += lineTax;
+    return { description: String(l.description || '').slice(0, 300), quantity: qty, unit_price: price, tax_rate: rate, ...(l.account_id ? { account_id: l.account_id } : {}), total: lineTotal + lineTax };
+  });
+  const bad = enriched.some((l) => !l.description || !(l.quantity > 0) || l.unit_price < 0 || l.tax_rate < 0);
+  return { enriched, subtotal, tax_amount, total: subtotal + tax_amount, bad };
+}
+
+/** Change a draft invoice. Once sent it is in the books: void it and raise another. */
+router.put('/invoices/:id', authorize('business_owner', 'accountant', 'sales_staff'), async (req, res) => {
+  const inv = await Invoice.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!inv) return res.status(404).json({ success: false, message: 'Invoice not found.' });
+  if (inv.status !== 'draft') return res.status(400).json({ success: false, message: 'Only a draft invoice can be changed. Void this one and raise a new invoice.' });
+  const b = req.body || {};
+  if (b.customer_name !== undefined) {
+    if (!String(b.customer_name).trim()) return res.status(400).json({ success: false, message: 'Customer name is required.' });
+    inv.customer_name = String(b.customer_name).trim().slice(0, 160);
+  }
+  if (b.customer_email !== undefined) inv.customer_email = String(b.customer_email || '').trim().slice(0, 160);
+  if (b.customer_id !== undefined) inv.customer_id = b.customer_id || null;
+  if (b.issue_date) inv.issue_date = new Date(b.issue_date);
+  if (b.due_date) inv.due_date = new Date(b.due_date);
+  if (Number.isNaN(+inv.issue_date) || Number.isNaN(+inv.due_date)) return res.status(400).json({ success: false, message: 'Enter valid dates.' });
+  if (b.notes !== undefined) inv.notes = String(b.notes || '').slice(0, 1000);
+  if (Array.isArray(b.lines)) {
+    if (!b.lines.length) return res.status(400).json({ success: false, message: 'An invoice needs at least one line.' });
+    const p = priceLines(b.lines);
+    if (p.bad) return res.status(400).json({ success: false, message: 'Each line needs a description, a quantity above zero and a price.' });
+    Object.assign(inv, { lines: p.enriched, subtotal: p.subtotal, tax_amount: p.tax_amount, total: p.total, amount_due: p.total - (inv.amount_paid || 0) });
+  }
+  await inv.save();
+  res.json({ success: true, data: inv });
+});
+
 router.patch('/invoices/:id/send', authorize('business_owner', 'accountant', 'sales_staff'), async (req, res) => {
   const inv = await Invoice.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
   if (!inv) return res.status(404).json({ success: false, message: 'Invoice not found.' });
@@ -800,6 +839,8 @@ router.patch('/invoices/:id/void', authorize('business_owner', 'accountant'), as
   const inv = await Invoice.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
   if (!inv) return res.status(404).json({ success: false, message: 'Invoice not found.' });
   if (inv.status === 'paid') return res.status(400).json({ success: false, message: 'Cannot void a paid invoice. Issue a credit note instead.' });
+  if (inv.status === 'void') return res.status(400).json({ success: false, message: 'This invoice is already void.' });
+  if ((inv.amount_paid || 0) > 0.01) return res.status(400).json({ success: false, message: 'Money has been received on this invoice. Issue a credit note for it first, then void the invoice.' });
   if (['sent', 'partially_paid', 'overdue'].includes(inv.status)) {
     await accounting.voidJournalEntriesBySource(req.tenant_id, 'sale', inv._id, req.user._id, `Invoice ${inv.invoice_number} voided`);
   }
@@ -824,6 +865,31 @@ router.get('/credit-notes', async (req, res) => {
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
+});
+
+/**
+ * Void a credit note: the credit comes off, so the amount counts as paid on
+ * the invoice again, and its entry in the books is reversed.
+ */
+router.patch('/credit-notes/:id/void', authorize('business_owner', 'accountant'), async (req, res) => {
+  const cn = await CreditNote.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!cn) return res.status(404).json({ success: false, message: 'Credit note not found.' });
+  if (cn.status === 'void') return res.status(400).json({ success: false, message: 'This credit note is already void.' });
+  const reason = String(req.body?.reason || '').trim().slice(0, 300);
+  if (!reason) return res.status(400).json({ success: false, message: 'Say why the credit note is being voided.' });
+  const inv = await Invoice.findOne({ _id: cn.invoice_id, tenant_id: req.tenant_id });
+  if (inv && inv.status === 'void') return res.status(400).json({ success: false, message: 'Its invoice is void, so the credit note stays as it is.' });
+  await accounting.voidJournalEntriesBySource(req.tenant_id, 'sale', cn._id, req.user._id, `Credit note ${cn.credit_note_number} voided: ${reason}`);
+  if (inv && cn.status === 'applied') {
+    inv.amount_paid = Math.min(inv.total, round2((inv.amount_paid || 0) + cn.amount));
+    inv.amount_due = round2(inv.total - inv.amount_paid);
+    inv.status = inv.amount_due <= 0.01 ? 'paid' : inv.amount_paid > 0.01 ? 'partially_paid' : 'sent';
+    await inv.save();
+  }
+  cn.status = 'void';
+  cn.reason = `${cn.reason} · Voided: ${reason}`.slice(0, 1000);
+  await cn.save();
+  res.json({ success: true, data: cn });
 });
 
 router.post('/credit-notes', authorize('business_owner', 'accountant'), async (req, res) => {
@@ -1255,6 +1321,32 @@ router.post('/vendor-bills', authorize('business_owner', 'accountant'), async (r
     created_by: req.user._id,
   });
   res.status(201).json({ success: true, data: bill });
+});
+
+/** Change a draft bill. Once posted it is in the books: void it and enter another. */
+router.put('/vendor-bills/:id', authorize('business_owner', 'accountant'), async (req, res) => {
+  const bill = await VendorBill.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!bill) return res.status(404).json({ success: false, message: 'Vendor bill not found.' });
+  if (bill.status !== 'draft') return res.status(400).json({ success: false, message: 'Only a draft bill can be changed. Void this one and enter it again.' });
+  const b = req.body || {};
+  if (b.vendor_name !== undefined) {
+    if (!String(b.vendor_name).trim()) return res.status(400).json({ success: false, message: 'Vendor name is required.' });
+    bill.vendor_name = String(b.vendor_name).trim().slice(0, 160);
+  }
+  if (b.supplier_id !== undefined) bill.supplier_id = b.supplier_id || null;
+  if (b.expense_account_id !== undefined) bill.expense_account_id = b.expense_account_id || null;
+  if (b.issue_date) bill.issue_date = new Date(b.issue_date);
+  if (b.due_date) bill.due_date = new Date(b.due_date);
+  if (Number.isNaN(+bill.issue_date) || Number.isNaN(+bill.due_date)) return res.status(400).json({ success: false, message: 'Enter valid dates.' });
+  if (b.notes !== undefined) bill.notes = String(b.notes || '').slice(0, 1000);
+  if (Array.isArray(b.lines)) {
+    if (!b.lines.length) return res.status(400).json({ success: false, message: 'A bill needs at least one line.' });
+    const p = priceLines(b.lines);
+    if (p.bad) return res.status(400).json({ success: false, message: 'Each line needs a description, a quantity above zero and a price.' });
+    Object.assign(bill, { lines: p.enriched, subtotal: p.subtotal, tax_amount: p.tax_amount, total: p.total, amount_due: p.total - (bill.amount_paid || 0) });
+  }
+  await bill.save();
+  res.json({ success: true, data: bill });
 });
 
 router.patch('/vendor-bills/:id/post', authorize('business_owner', 'accountant'), async (req, res) => {

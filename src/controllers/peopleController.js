@@ -125,6 +125,20 @@ exports.updateJob = async (req, res) => {
   } catch (err) { fail(res, err); }
 };
 
+// A job nobody applied to can go; one with applicants is closed instead so their records stay.
+exports.deleteJob = async (req, res) => {
+  try {
+    if (!validId(req.params.id)) return bad(res, 'Job not found.', 404);
+    const job = await JobOpening.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+    if (!job) return bad(res, 'Job not found.', 404);
+    const applicants = await Applicant.countDocuments({ tenant_id: req.tenant_id, job_id: job._id });
+    if (applicants) return bad(res, `${applicants} ${applicants > 1 ? 'people have' : 'person has'} applied for this job, so it can't be deleted. Close it instead.`, 409);
+    await job.deleteOne();
+    audit(req, 'DELETE', 'hr', `Deleted the job "${job.title}"`);
+    res.json({ success: true, message: 'Job deleted.' });
+  } catch (err) { fail(res, err); }
+};
+
 const applicantView = (a) => ({
   id: String(a._id), job_id: String(a.job_id), name: a.name, email: a.email, phone: a.phone, cover_note: a.cover_note,
   has_cv: !!a.cv?.data, cv_name: a.cv?.name || '', source: a.source, stage: a.stage, rating: a.rating,
