@@ -1,4 +1,4 @@
-const { StorageLocation, Asset, AssetCategory, AssetLog, Product, JournalEntry } = require('../models');
+const { StorageLocation, Asset, AssetCategory, AssetLog, Product, JournalEntry, Account } = require('../models');
 const accounting = require('../services/accountingService');
 const audit = require('../utils/audit');
 const { resolveWriteBranchId } = require('../middleware/branchScope');
@@ -109,8 +109,47 @@ const getAsset = async (req, res) => {
   res.json({ success: true, data: { ...asset.toJSON(), logs } });
 };
 
+const PAID_WITH = ['cash', 'credit', 'owner'];
+const DAY = 24 * 60 * 60 * 1000;
+// Something bought more than a month ago was almost always paid for before
+// GEMS was in use, so it should not come out of today's cash.
+const defaultPaidWith = (purchaseDate) => {
+  const d = purchaseDate ? new Date(purchaseDate) : null;
+  return d && !Number.isNaN(+d) && d < new Date(Date.now() - 30 * DAY) ? 'owner' : 'cash';
+};
+const readPaidWith = (v, purchaseDate) => (PAID_WITH.includes(v) ? v : defaultPaidWith(purchaseDate));
+// Every account an acquisition can touch, with the groups above them.
+const ASSET_ACCOUNTS = ['1000', '1100', '1001', '1200', '1210', '2000', '2100', '2001', '3000', '3010'];
+
+/** Post what an asset cost, against whoever paid for it. */
+async function postAcquisition(req, asset) {
+  const amount = parseFloat(asset.purchase_value);
+  if (!(amount > 0)) return;
+  // Only for a business that keeps books in GEMS.
+  if (!(await Account.exists({ tenant_id: req.tenant_id, code: '1001' }))) return;
+  await accounting.ensureStandardAccounts(req.tenant_id, ASSET_ACCOUNTS);
+  // Journal references are unique, so a re-posting after an edit is numbered.
+  const earlier = await JournalEntry.countDocuments({ tenant_id: req.tenant_id, source_id: asset._id, reference: /^ASSET-/ });
+  await accounting.postAssetAcquisitionEntry({
+    tenantId: req.tenant_id,
+    amount,
+    reference: earlier ? `${asset.asset_code}-${earlier + 1}` : asset.asset_code,
+    date: asset.purchase_date ? new Date(asset.purchase_date) : new Date(),
+    sourceId: asset._id,
+    createdBy: req.user._id,
+    paidWith: asset.paid_with || 'cash',
+  });
+}
+
+/** Reverse the acquisition posting only (never depreciation). */
+async function voidAcquisition(req, asset, reason) {
+  const entries = await JournalEntry.find({ tenant_id: req.tenant_id, source_id: asset._id, status: 'posted', reference: /^ASSET-/ }).select('_id');
+  for (const e of entries) await accounting.voidJournalEntry(e._id, req.tenant_id, req.user._id, reason);
+}
+
 const createAsset = async (req, res) => {
   const { name, category_id, description, purchase_date, purchase_value, condition, status, assigned_to, location_id, serial_number, warranty_expiry, notes, images, branch_id } = req.body;
+  const paid_with = readPaidWith(req.body.paid_with, purchase_date);
   if (!name) return res.status(400).json({ success: false, message: 'name is required.' });
   const asset_code = `AST-${Date.now().toString().slice(-6)}`;
   const asset = await Asset.create({
@@ -119,6 +158,7 @@ const createAsset = async (req, res) => {
     asset_code, name, category_id: category_id || null,
     description, purchase_date: purchase_date || null,
     purchase_value: purchase_value || 0,
+    paid_with,
     current_value: purchase_value || 0,
     condition: condition || 'good',
     status: status || 'active',
@@ -129,17 +169,7 @@ const createAsset = async (req, res) => {
     created_by: req.user._id,
   });
   await audit(req, 'CREATE_ASSET', 'assets', `${req.user.name} added asset "${name}"`, { asset_code });
-  if (parseFloat(purchase_value) > 0) {
-    await accounting.postAssetAcquisitionEntry({
-      tenantId: req.tenant_id,
-      amount: parseFloat(purchase_value),
-      reference: asset_code,
-      date: purchase_date ? new Date(purchase_date) : new Date(),
-      sourceId: asset._id,
-      createdBy: req.user._id,
-      paidFromCash: true,
-    }).catch((err) => console.error('[Assets] GL acquisition failed:', err.message));
-  }
+  await postAcquisition(req, asset).catch((err) => console.error('[Assets] GL acquisition failed:', err.message));
   res.status(201).json({ success: true, data: asset });
 };
 
@@ -147,8 +177,48 @@ const updateAsset = async (req, res) => {
   const allowed = ['name','category_id','description','purchase_date','purchase_value','current_value','condition','status','assigned_to','location_id','serial_number','warranty_expiry','notes','images','branch_id'];
   const update = {};
   allowed.forEach(k => { if (req.body[k] !== undefined) update[k] = req.body[k]; });
-  const asset = await Asset.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, update, { new: true });
-  if (!asset) return res.status(404).json({ success: false, message: 'Asset not found.' });
+  if (req.body.paid_with !== undefined) {
+    if (!PAID_WITH.includes(req.body.paid_with)) return res.status(400).json({ success: false, message: 'Choose how the asset was paid for.' });
+    update.paid_with = req.body.paid_with;
+  }
+  const before = await Asset.findOne({ _id: req.params.id, tenant_id: req.tenant_id });
+  if (!before) return res.status(404).json({ success: false, message: 'Asset not found.' });
+
+  // A change to what it cost, when, or who paid moves money in the books.
+  const day = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+  const moneyChanged =
+    (update.purchase_value !== undefined && Number(update.purchase_value || 0) !== Number(before.purchase_value || 0))
+    || (update.purchase_date !== undefined && day(update.purchase_date) !== day(before.purchase_date))
+    || (update.paid_with !== undefined && update.paid_with !== (before.paid_with || 'cash'));
+  if (moneyChanged) {
+    const depreciated = await JournalEntry.exists({ tenant_id: req.tenant_id, source_id: before._id, status: 'posted', reference: /^DEPR-/ });
+    if (depreciated) {
+      return res.status(409).json({ success: false, message: 'This asset has been depreciated in your accounts, so what it cost and how it was paid can no longer change.' });
+    }
+  }
+
+  let asset;
+  if (moneyChanged) {
+    // Books first, record second: if the new posting is refused (a closed
+    // period, say) the old one is put back and nothing changes.
+    const old = { purchase_value: before.purchase_value, purchase_date: before.purchase_date, paid_with: before.paid_with || 'cash' };
+    before.set(update);
+    if (!before.paid_with) before.paid_with = 'cash';
+    try {
+      await voidAcquisition(req, before, `Asset ${before.asset_code} changed`);
+    } catch (err) {
+      return res.status(err.status || 409).json({ success: false, message: err.message });
+    }
+    try {
+      await postAcquisition(req, before);
+    } catch (err) {
+      await postAcquisition(req, { ...before.toObject(), ...old }).catch(() => {});
+      return res.status(err.status || 409).json({ success: false, message: err.message });
+    }
+    asset = await before.save();
+  } else {
+    asset = await Asset.findOneAndUpdate({ _id: req.params.id, tenant_id: req.tenant_id }, update, { new: true });
+  }
   await audit(req, 'UPDATE_ASSET', 'assets', `${req.user.name} updated asset "${asset.name}"`);
   res.json({ success: true, data: asset });
 };

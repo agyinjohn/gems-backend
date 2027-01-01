@@ -561,10 +561,20 @@ async function postCreditNoteEntry({ tenantId, amount, taxAmount = 0, reference,
   });
 }
 
-async function postAssetAcquisitionEntry({ tenantId, amount, reference, date, sourceId, createdBy, paidFromCash = true }) {
+// Where the money for an asset came from. 'owner' is for something the
+// business already had, or that the owner paid for personally: it is capital
+// put in, and the cash account is not touched.
+const ASSET_FUNDING = {
+  cash:   { code: '1001', label: 'Asset payment' },
+  credit: { code: '2001', label: 'Asset bought on credit' },
+  owner:  { code: '3010', label: 'Asset brought in by owner' },
+};
+
+async function postAssetAcquisitionEntry({ tenantId, amount, reference, date, sourceId, createdBy, paidFromCash = true, paidWith }) {
+  const fund = ASSET_FUNDING[paidWith] || (paidFromCash ? ASSET_FUNDING.cash : ASSET_FUNDING.credit);
   const lines = [
     { accountCode: '1210', debit: amount, credit: 0, description: `Asset acquisition ${reference}` },
-    { accountCode: paidFromCash ? '1001' : '2001', debit: 0, credit: amount, description: `Asset payment ${reference}` },
+    { accountCode: fund.code, debit: 0, credit: amount, description: `${fund.label} ${reference}` },
   ];
   return postJournalEntry({
     tenantId, description: `Fixed asset — ${reference}`, date, lines, source: 'manual', sourceId, createdBy, reference: `ASSET-${reference}`,
